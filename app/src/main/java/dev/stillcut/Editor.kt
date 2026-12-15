@@ -158,7 +158,7 @@ fun Editor(vm: Studio) {
                     Spacer(Modifier.width(14.dp))
                     Column(Modifier.weight(1f)) {
                         Text("Choose time range", color = colors.onSurface, fontWeight = FontWeight.Bold, fontSize = 18.sp)
-                        Text(vm.range.label, color = colors.onSurfaceVariant,
+                        Text(vm.draft.selection(video.duration)?.label ?: "Check time range", color = colors.onSurfaceVariant,
                             fontSize = 14.sp)
                     }
                 }

@@ -1,0 +1,50 @@
+package dev.stillcut
+
+/** An edit may cross the other endpoint. Only a validated selection reaches the decoder. */
+data class TimeRange(
+    val startMs: Long = 0,
+    val endMs: Long = 1000,
+    val mode: Mode = Mode.ALL,
+) {
+    fun change(start: Boolean, time: Long) =
+        if (start) copy(startMs = time) else copy(endMs = time)
+
+    fun error(duration: Long): String? = when {
+        startMs == endMs -> "Start and end can’t be the same."
+        startMs !in 0 until duration -> "Start is out of bounds."
+        endMs !in 0..duration && !(duration < 1000 && endMs == 1000L) -> "End is out of bounds."
+        startMs > endMs -> "Start must be before end."
+        else -> null
+    }
+
+    fun selection(duration: Long): Selection? {
+        if (error(duration) != null) return null
+        // A wheel ending at the last whole second includes the fraction after it.
+        // A subsecond clip fits entirely in the initial 00:00–00:01 window.
+        val includeTail = endMs % 1000 == 0L && duration - endMs in 1..999L
+        val actualEnd = if (includeTail) duration else minOf(endMs, duration)
+        return Selection(startMs, actualEnd, mode, mergeTail = includeTail)
+    }
+}
+
+enum class TimeUnitPart(val millis: Long, val label: String, val shortLabel: String) {
+    HOUR(3_600_000, "hours", "hr"),
+    MINUTE(60_000, "minutes", "min"),
+    SECOND(1000, "seconds", "sec");
+
+    val loops get() = this != HOUR
+
+    fun digit(ms: Long): Int {
+        val value = (ms / millis).toInt()
+        return if (loops) value % 60 else value
+    }
+
+    fun replace(ms: Long, value: Int): Long {
+        val base = if (this == SECOND) ms - ms % 1000 else ms
+        return base + (value - digit(ms)) * millis
+    }
+
+    // Keep the list well away from its ends without allocating any repeated rows.
+    fun row(value: Int) = if (loops) 60 * 5000 + value else value
+    fun value(row: Int) = if (loops) row % 60 else row
+}

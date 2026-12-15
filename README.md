@@ -11,7 +11,7 @@ Turn a video into full-resolution photos on Android 10 or later. Stillcut runs e
 
 ## Extract a photo
 
-1. Choose a clip, preview it, and swipe up to set the time range.
+1. Choose a clip, preview it, and swipe up to set the time range. Start with **00:00–00:01** or scroll the looping minute and second wheels.
 2. Choose **All frames** to keep every frame at its original resolution, or **Every second** to keep one candidate per second.
 3. Tap **Extract frames**. Look for the sparkle on AI picks, tap either edge to browse, and save your favorites to **Pictures/Stillcut**.
 

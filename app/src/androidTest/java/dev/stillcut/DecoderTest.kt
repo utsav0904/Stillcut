@@ -38,6 +38,17 @@ class DecoderTest {
         assertEquals(180, preview.height)
     }
 
+    @Test fun partialLastSecondIsDecodedThroughTheActualEnd() = runBlocking {
+        val clip = fixture("focus.mp4").copy(duration = 2500)
+        val selection = TimeRange(1000, 2000).selection(clip.duration)!!
+        val frames = app.extract(clip, selection, scratch) { _, _ -> }
+        assertEquals(18, frames.size)
+        assertEquals(6, frames.count { it.timeUs >= 2_000_000L })
+        assertTrue(frames.all { it.timeUs in 1_000_000L until 2_500_000L })
+        val picks = app.extract(clip, selection.copy(mode = Mode.SECOND), scratch) { _, _ -> }
+        assertEquals(1, picks.size)
+    }
+
     @Test fun rotationAndPerSecondFocus() = runBlocking {
         val video = fixture("rotated.mp4")
         val frames = app.extract(video, Selection(0, video.duration, Mode.SECOND), scratch) { _, _ -> }

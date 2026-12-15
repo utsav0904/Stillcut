@@ -12,33 +12,67 @@ class TimeWheelTest {
         assertEquals(1, displayed.count { it.pick && it.best })
     }
 
-    @Test fun wheelsRespectTheMinuteAndHourBoundaries() {
-        val bounds = 0L..7_260_000L
+    @Test fun minuteAndSecondWheelsRepeatInBothDirections() {
+        for (unit in listOf(TimeUnitPart.MINUTE, TimeUnitPart.SECOND)) {
+            val zero = unit.row(0)
+            assertEquals(59, unit.value(zero - 1))
+            assertEquals(0, unit.value(zero + 60))
+            assertEquals(0, unit.value(unit.row(59) + 1))
+            assertEquals(59, unit.value(zero + 60 * 300 + 59))
+        }
+    }
+
+    @Test fun changingOneWheelPreservesOtherDigits() {
         val time = 3_723_500L
-        val hours = wheelValues(time, 3_600_000, bounds)
-        val minutes = wheelValues(time, 60_000, bounds)
-        val seconds = wheelValues(time, 1_000, bounds)
-        assertEquals(1, hours.current)
-        assertEquals(2, minutes.current % 60)
-        assertEquals(3, seconds.current % 60)
-        assertEquals(3_725_000L, seconds.time(5, time, bounds))
-        assertEquals(3_903_500L, minutes.time(5, time, bounds))
-        assertEquals(bounds.last, hours.time(2, time, bounds))
+        assertEquals(1, TimeUnitPart.HOUR.digit(time))
+        assertEquals(2, TimeUnitPart.MINUTE.digit(time))
+        assertEquals(3, TimeUnitPart.SECOND.digit(time))
+        assertEquals(3_725_000L, TimeUnitPart.SECOND.replace(time, 5))
+        assertEquals(3_903_500L, TimeUnitPart.MINUTE.replace(time, 5))
+        assertEquals(7_323_500L, TimeUnitPart.HOUR.replace(time, 2))
+        assertEquals(60_000L, TimeUnitPart.SECOND.replace(119_000L, 0))
+        assertEquals(3_601_000L, TimeUnitPart.MINUTE.replace(7_141_000L, 0))
     }
 
-    @Test fun endCannotCrossStartAndStartCannotCrossEnd() {
-        val end = wheelValues(6000, 1000, 2001L..6000L)
-        assertEquals(3, end.first)
-        assertEquals(6, end.last)
-        val start = wheelValues(0, 1000, 0L..5999L)
-        assertEquals(0, start.first)
-        assertEquals(5, start.last)
+    @Test fun newRangeUsesOneSecondAndClipsShorterVideos() {
+        val range = TimeRange()
+        assertEquals(0L, range.startMs)
+        assertEquals(1000L, range.endMs)
+        assertEquals(1000L, range.selection(60000)!!.endMs)
+        assertEquals(400L, range.selection(400)!!.endMs)
+        assertEquals(1000L, range.selection(1000)!!.endMs)
+        assertEquals(1300L, range.selection(1300)!!.endMs)
     }
 
-    @Test fun subsecondSelectionsRemainRepresentable() {
-        val end = wheelValues(400, 1000, 1L..400L)
-        assertEquals(0, end.current)
-        assertEquals(0, end.first)
-        assertEquals(0, end.last)
+    @Test fun invalidInputCannotReachTheDecoder() {
+        val invalid = listOf(
+            TimeRange(0, 0) to "same",
+            TimeRange(1000, 1000) to "same",
+            TimeRange(4000, 2000) to "before",
+            TimeRange(5500, 2000) to "Start is out",
+            TimeRange(7000, 2000) to "Start is out",
+            TimeRange(0, 6000) to "End is out",
+            TimeRange(0, 5501) to "End is out",
+            TimeRange(-1, 5000) to "Start is out"
+        )
+        for ((range, message) in invalid) {
+            assertTrue(range.error(5500)!!.contains(message))
+            assertNull(range.selection(5500))
+        }
+        val editing = TimeRange().change(true, 3000)
+        assertEquals(1000L, editing.endMs)
+        assertEquals(Selection(3000, 4000), editing.change(false, 4000).selection(5500))
+    }
+
+    @Test fun lastFractionIsIncludedInLastSelectedSecondOnly() {
+        val tail = TimeRange(4000, 5000).selection(5500)!!
+        assertEquals(5500L, tail.endMs)
+        assertEquals(0L, tail.bucket(5_499_999))
+        assertEquals(1L, tail.seconds)
+        assertEquals(2L, TimeRange(3000, 5000).selection(5500)!!.seconds)
+        assertEquals(4000L, TimeRange(3000, 4000).selection(5500)!!.endMs)
+        assertEquals(5250L, TimeRange(3000, 5250).selection(5500)!!.endMs)
+        assertEquals(5000L, TimeRange(4000, 5000).selection(6000)!!.endMs)
+        assertEquals(60_320L, TimeRange(59000, 60000).selection(60320)!!.endMs)
     }
 }

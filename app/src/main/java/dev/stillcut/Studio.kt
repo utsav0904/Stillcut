@@ -24,7 +24,9 @@ class Studio(private val app: Application) : AndroidViewModel(app) {
         private set
     var loading by mutableStateOf(false)
         private set
-    var range by mutableStateOf(Selection(0, 1))
+    var draft by mutableStateOf(TimeRange())
+    var range by mutableStateOf(Selection(0, 1000))
+        private set
     var playhead = 0L
     var frames by mutableStateOf<List<Frame>>(emptyList())
         private set
@@ -70,7 +72,7 @@ class Studio(private val app: Application) : AndroidViewModel(app) {
                 val video = withContext(Dispatchers.IO) { app.readClip(uri) }
                 clip = video
                 saved.clear()
-                range = Selection(0, video.duration)
+                draft = TimeRange()
                 playhead = 0L
                 screen = Screen.PLAYER
                 thumbnails = viewModelScope.launch(Dispatchers.IO) {
@@ -91,7 +93,8 @@ class Studio(private val app: Application) : AndroidViewModel(app) {
 
     fun runExtraction() {
         val video = clip ?: return
-        val selection = range
+        val selection = draft.selection(video.duration) ?: return
+        range = selection
         val folder = File(cache, UUID.randomUUID().toString())
         progress = 0f
         decoded = 0

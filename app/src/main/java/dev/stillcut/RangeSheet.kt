@@ -1,6 +1,8 @@
 package dev.stillcut
 
 import android.graphics.Bitmap
+import android.widget.Toast
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.animation.animateColorAsState
 import androidx.compose.foundation.*
 import androidx.compose.foundation.gestures.awaitEachGesture
@@ -33,12 +35,26 @@ import kotlin.math.*
 @Composable
 fun RangeSheet(vm: Studio, clip: Clip, position: Long, preview: (Long) -> Unit,
                measured: (Int) -> Unit, close: () -> Unit, extract: () -> Unit) {
-    val range = vm.range
+    val range = vm.draft
+    val selection = range.selection(clip.duration)
+    val context = LocalContext.current
+    var toast by remember { mutableStateOf<Toast?>(null) }
+    val moving = remember { mutableStateMapOf<String, Boolean>() }
+    val settling = moving.values.any { it }
     var editingStart by rememberSaveable { mutableStateOf<Boolean?>(null) }
+    fun warn(message: String?) {
+        toast?.cancel()
+        toast = message?.let { Toast.makeText(context, it, Toast.LENGTH_SHORT).also(Toast::show) }
+    }
+    DisposableEffect(Unit) { onDispose { toast?.cancel() } }
     fun change(start: Boolean, time: Long) {
-        val current = vm.range
-        vm.range = if (start) current.copy(startMs = time.coerceIn(0, current.endMs - 1))
-            else current.copy(endMs = time.coerceIn(current.startMs + 1, clip.duration))
+        vm.draft = vm.draft.change(start, time)
+    }
+    fun finish(start: Boolean) {
+        val draft = vm.draft
+        warn(draft.error(clip.duration))
+        val time = if (start) draft.startMs else (draft.selection(clip.duration)?.endMs ?: draft.endMs) - 1
+        if (time in 0 until clip.duration) preview(time)
     }
     ModalBottomSheet(onDismissRequest = close, sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true),
         containerColor = colors.surface, scrimColor = Color.Black.copy(alpha = .19f),
@@ -51,15 +67,14 @@ fun RangeSheet(vm: Studio, clip: Clip, position: Long, preview: (Long) -> Unit,
             .padding(start = 22.dp, end = 22.dp, bottom = 22.dp)) {
             Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
                 Heading("Time range", Modifier.weight(1f))
-                TextButton(onClick = {
-                    vm.range = Selection(0L, clip.duration, range.mode)
+                TextButton(enabled = !settling, onClick = {
+                    warn(null)
+                    vm.draft = TimeRange(mode = range.mode)
                     preview(0L)
                 }) { Text("Reset", fontWeight = FontWeight.Bold, fontFamily = Manrope) }
             }
             Spacer(Modifier.height(8.dp))
-            Filmstrip(vm.timeline, clip.duration, range, ::change) { start ->
-                preview(if (start) vm.range.startMs else vm.range.endMs - 1)
-            }
+            Filmstrip(vm.timeline, clip.duration, range, ::change, ::finish)
             Spacer(Modifier.height(12.dp))
             Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
                 for (start in listOf(true, false)) {
@@ -69,9 +84,11 @@ fun RangeSheet(vm: Studio, clip: Clip, position: Long, preview: (Long) -> Unit,
                     TimeWheels(
                         start, range, clip.duration, Modifier.weight(1f),
                         edit = { editingStart = start },
-                        changed = {
-                            change(start, it)
-                            preview(if (start) vm.range.startMs else vm.range.endMs - 1)
+                        motion = { label, active -> moving[label] = active },
+                        changed = { unit, digit ->
+                            val current = if (start) vm.draft.startMs else vm.draft.endMs
+                            change(start, unit.replace(current, digit))
+                            finish(start)
                         }
                     )
                 }
@@ -82,7 +99,7 @@ fun RangeSheet(vm: Studio, clip: Clip, position: Long, preview: (Long) -> Unit,
                     val selected = range.mode == mode
                     val bg by animateColorAsState(if (selected) colors.primaryContainer else Color.Transparent, label = "Mode")
                     Row(Modifier.weight(1f).clip(CircleShape)
-                        .selectable(selected, role = Role.RadioButton) { vm.range = range.copy(mode = mode) }
+                        .selectable(selected, role = Role.RadioButton) { vm.draft = vm.draft.copy(mode = mode) }
                         .padding(vertical = 4.dp).background(bg, CircleShape)
                         .heightIn(min = 40.dp), horizontalArrangement = Arrangement.Center,
                         verticalAlignment = Alignment.CenterVertically) {
@@ -96,30 +113,41 @@ fun RangeSheet(vm: Studio, clip: Clip, position: Long, preview: (Long) -> Unit,
                     }
                 }
             }
-            val estimate = (range.length * clip.fps / 1000f).roundToInt().coerceAtLeast(1)
             val hint = when {
+                selection == null -> range.error(clip.duration)!!
+                selection.endMs != range.endMs -> "Includes the clip’s end at ${clock(clip.duration, true)}."
                 range.mode == Mode.SECOND -> "Keep the sharpest frame in each second."
-                clip.fps > 0 -> "Keep every frame in this range (about $estimate)."
+                clip.fps > 0 -> {
+                    val estimate = (selection.length * clip.fps / 1000f).roundToInt().coerceAtLeast(1)
+                    "Keep every frame in this range (about $estimate)."
+                }
                 else -> "Keep every frame in this range."
             }
-            Text(hint, Modifier.padding(top = 8.dp, bottom = 12.dp), color = colors.onSurfaceVariant, fontSize = 14.sp)
-            Action("Extract frames", R.drawable.ic_auto_awesome_motion, compact = true, action = extract)
+            Text(hint, Modifier.padding(top = 8.dp, bottom = 12.dp),
+                color = if (selection == null) colors.error else colors.onSurfaceVariant, fontSize = 14.sp)
+            Action("Extract frames", R.drawable.ic_auto_awesome_motion, compact = true, enabled = !settling) {
+                val error = vm.draft.error(clip.duration)
+                if (error == null) extract() else warn(error)
+            }
         }
     }
     editingStart?.let { start ->
-        val low = if (start) 0L else range.startMs + 1
-        val high = if (start) range.endMs - 1 else clip.duration
-        EditTime(start, if (start) range.startMs else range.endMs, position, low..high,
-            cancel = { editingStart = null }) {
-            change(start, it)
-            preview(if (start) it else it - 1)
-            editingStart = null
+        val high = if (start) clip.duration - 1 else clip.duration
+        EditTime(start, if (start) range.startMs else range.endMs, position, 0L..high,
+            cancel = { editingStart = null }) { time ->
+            if (time !in 0L..high) {
+                warn(if (start) "Start is out of bounds." else "End is out of bounds.")
+            } else {
+                change(start, time)
+                finish(start)
+                editingStart = null
+            }
         }
     }
 }
 
 @Composable
-private fun Filmstrip(images: List<Bitmap>, duration: Long, range: Selection,
+private fun Filmstrip(images: List<Bitmap>, duration: Long, range: TimeRange,
                      change: (Boolean,Long) -> Unit, finished: (Boolean) -> Unit) {
     val latest by rememberUpdatedState(range)
     BoxWithConstraints(Modifier.fillMaxWidth().height(54.dp)
@@ -128,9 +156,11 @@ private fun Filmstrip(images: List<Bitmap>, duration: Long, range: Selection,
                 val down = awaitFirstDown()
                 val inset = 9.dp.toPx()
                 val width = size.width - 2 * inset
-                fun time(x: Float) = ((x - inset) / width * duration).roundToLong()
+                fun time(x: Float) = ((x - inset) / width * duration).roundToLong().coerceIn(0L, duration)
                 val at = time(down.position.x)
-                val start = abs(at - latest.startMs) < abs(at - latest.endMs)
+                val startPos = latest.startMs.coerceIn(0L, duration)
+                val endPos = latest.endMs.coerceIn(0L, duration)
+                val start = if (startPos == endPos) at < startPos else abs(at - startPos) < abs(at - endPos)
                 down.consume()
                 change(start, at)
                 do {
@@ -142,8 +172,11 @@ private fun Filmstrip(images: List<Bitmap>, duration: Long, range: Selection,
                 finished(start)
             }
         }) {
-        val left = (maxWidth - 18.dp) * (range.startMs.toFloat() / duration)
-        val right = (maxWidth - 18.dp) * (range.endMs.toFloat() / duration)
+        // Keep the preview drawable while either wheel is temporarily past the other or the clip.
+        val first = range.startMs.coerceIn(0L, duration)
+        val last = (range.selection(duration)?.endMs ?: range.endMs).coerceIn(0L, duration)
+        val left = (maxWidth - 18.dp) * (minOf(first, last).toFloat() / duration)
+        val right = (maxWidth - 18.dp) * (maxOf(first, last).toFloat() / duration)
         val shape = RoundedCornerShape(12.dp)
         Row(Modifier.padding(horizontal = 8.dp, vertical = 3.dp).fillMaxSize().clip(shape)
             .background(colors.surfaceContainerHigh), verticalAlignment = Alignment.CenterVertically) {
@@ -181,7 +214,7 @@ private fun EditTime(start: Boolean, initial: Long, position: Long, bounds: Long
                     Text("Use playhead · ${clock(position, true)}")
                 }
             }
-        }, confirmButton = { Button(onClick = { result?.let(apply) }, enabled = result != null && result in bounds) {
+        }, confirmButton = { Button(onClick = { result?.let(apply) }, enabled = result != null) {
             Text("Set time")
         } }, dismissButton = { TextButton(onClick = cancel) { Text("Cancel") } })
 }

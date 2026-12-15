@@ -69,11 +69,15 @@ class FocusModel(weights: ByteArray) {
 
 enum class Mode { ALL, SECOND }
 
-data class Selection(val startMs: Long, val endMs: Long, val mode: Mode = Mode.ALL) {
+data class Selection(
+    val startMs: Long, val endMs: Long, val mode: Mode = Mode.ALL,
+    private val mergeTail: Boolean = false,
+) {
     init { require(startMs >= 0 && endMs > startMs) }
     val length get() = endMs - startMs
-    val seconds get() = (length + 999) / 1000
-    fun bucket(timeUs: Long) = (timeUs - startMs * 1000) / 1_000_000
+    private val selectedLength get() = if (mergeTail) length - endMs % 1000 else length
+    val seconds get() = (selectedLength + 999) / 1000
+    fun bucket(timeUs: Long) = ((timeUs - startMs * 1000) / 1_000_000).coerceAtMost(seconds - 1)
 }
 
 data class Frame(

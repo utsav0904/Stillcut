@@ -21,38 +21,19 @@ import androidx.compose.ui.unit.Velocity
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import kotlin.math.abs
-import kotlinx.coroutines.flow.drop
 import kotlinx.coroutines.launch
 
 private val wheelRowHeight = 38.dp
 private const val neighborsPerSide = 2
 
-/** Values are absolute counts of this unit, displayed modulo 60 for minutes and seconds. */
-internal data class WheelValues(val unit: Long, val current: Int, val first: Int, val last: Int) {
-    fun time(index: Int, ms: Long, bounds: LongRange): Long {
-        val start = (first + index) * unit
-        val remainder = if (unit == 1000L) 0 else ms % unit
-        return (start + remainder).coerceIn(bounds)
-    }
-}
-
-internal fun wheelValues(ms: Long, unit: Long, bounds: LongRange): WheelValues {
-    val current = (ms / unit).toInt()
-    val base = if (unit == 3600000L) 0 else current / 60 * 60
-    val max = if (unit == 3600000L) Int.MAX_VALUE else base + 59
-    val low = if (unit == 1000L) (bounds.first + 999) / 1000 else bounds.first / unit
-    return WheelValues(unit, current, maxOf(base, minOf(current, low.toInt())),
-        minOf(max, (bounds.last / unit).toInt()))
-}
-
 @Composable
-fun TimeWheels(start: Boolean, range: Selection, duration: Long, modifier: Modifier,
-               edit: () -> Unit, changed: (Long) -> Unit) {
+fun TimeWheels(start: Boolean, range: TimeRange, duration: Long, modifier: Modifier,
+               edit: () -> Unit, motion: (String, Boolean) -> Unit,
+               changed: (TimeUnitPart, Int) -> Unit) {
     val ms = if (start) range.startMs else range.endMs
-    val bounds = if (start) 0L..(range.endMs - 1) else (range.startMs + 1)..duration
     val title = if (start) "Start" else "End"
-    val hours = duration >= 3600000L
-    val units = if (hours) listOf(3600000L, 60000L, 1000L) else listOf(60000L, 1000L)
+    val hours = duration >= TimeUnitPart.HOUR.millis
+    val units = if (hours) TimeUnitPart.entries else TimeUnitPart.entries.drop(1)
     Column(modifier.clip(RoundedCornerShape(20.dp)).background(colors.surfaceContainer)
         .padding(horizontal = 6.dp).padding(bottom = 5.dp), horizontalAlignment = Alignment.CenterHorizontally) {
         Row(Modifier.fillMaxWidth().clickable(onClickLabel = "Enter exact time", onClick = edit)
@@ -66,7 +47,7 @@ fun TimeWheels(start: Boolean, range: Selection, duration: Long, modifier: Modif
         Row(Modifier.fillMaxWidth()) {
             for (unit in units) {
                 Box(Modifier.weight(1f), contentAlignment = Alignment.Center) {
-                    Text(when (unit) { 1000L -> "sec"; 60000L -> "min"; else -> "hr" },
+                    Text(unit.shortLabel,
                         fontSize = 12.sp, color = colors.onSurfaceVariant)
                 }
             }
@@ -75,11 +56,8 @@ fun TimeWheels(start: Boolean, range: Selection, duration: Long, modifier: Modif
             Box(Modifier.fillMaxWidth().height(wheelRowHeight).background(colors.primaryContainer, RoundedCornerShape(12.dp)))
             Row {
                 for (unit in units) {
-                    val domain = wheelValues(ms, unit, bounds)
-                    val label = when (unit) { 1000L -> "seconds"; 60000L -> "minutes"; else -> "hours" }
-                    WheelColumn(domain, "$title $label", Modifier.weight(1f)) { index ->
-                        changed(domain.time(index, ms, bounds))
-                    }
+                    WheelColumn(unit, unit.digit(ms), duration, "$title ${unit.label}",
+                        Modifier.weight(1f), motion) { value -> changed(unit, value) }
                 }
             }
         }
@@ -94,30 +72,36 @@ private val WheelBoundary = object : NestedScrollConnection {
 }
 
 @Composable
-private fun WheelColumn(domain: WheelValues, label: String, modifier: Modifier, choose: (Int) -> Unit) {
-    val target = domain.current - domain.first
-    val state = rememberLazyListState(target)
+private fun WheelColumn(unit: TimeUnitPart, target: Int, duration: Long, label: String,
+                        modifier: Modifier, motion: (String, Boolean) -> Unit, choose: (Int) -> Unit) {
+    val state = rememberLazyListState(unit.row(target))
     val scope = rememberCoroutineScope()
     val callback by rememberUpdatedState(choose)
     val value by rememberUpdatedState(target)
-    val count = domain.last - domain.first + 1
-    LaunchedEffect(domain.first, domain.last, target) {
-        if (state.firstVisibleItemIndex != target || state.firstVisibleItemScrollOffset != 0) {
-            state.scrollToItem(target)
-        }
-    }
-    LaunchedEffect(state, count, domain.first) {
-        snapshotFlow { state.isScrollInProgress }.drop(1).collect { moving ->
-            if (!moving) {
-                val index = state.firstVisibleItemIndex.coerceIn(0, count - 1)
-                if (index != value) callback(index)
-            }
-        }
-    }
+    val count = if (unit.loops) 60 * 10001 else unit.digit(duration) + 1
     val centered by remember { derivedStateOf {
         val row = state.layoutInfo.visibleItemsInfo.firstOrNull()?.size ?: 1
         state.firstVisibleItemIndex + if (state.firstVisibleItemScrollOffset * 2 >= row) 1 else 0
     } }
+    // Only external edits (filmstrip, exact input or reset) should reposition a wheel.
+    // Returning to the middle of the repeating list is invisible once the wheel has snapped.
+    LaunchedEffect(target) {
+        if (unit.value(centered) != target) state.scrollToItem(unit.row(target))
+    }
+    LaunchedEffect(state) {
+        var moving = false
+        snapshotFlow { state.isScrollInProgress }.collect { scrolling ->
+            if (moving && !scrolling) {
+                val selected = unit.value(centered)
+                if (selected != value) callback(selected)
+                if (unit.loops && (centered < 60 || centered >= count - 60)) {
+                    state.scrollToItem(unit.row(selected))
+                }
+            }
+            moving = scrolling
+            motion(label, scrolling)
+        }
+    }
     LazyColumn(modifier.height(wheelRowHeight * (2 * neighborsPerSide + 1)).nestedScroll(WheelBoundary)
         .semantics { contentDescription = label }, state = state,
         flingBehavior = rememberSnapFlingBehavior(state),
@@ -125,8 +109,7 @@ private fun WheelColumn(domain: WheelValues, label: String, modifier: Modifier, 
         items(count) { index ->
             val distance = abs(index - centered)
             val selected = distance == 0
-            val number = domain.first + index
-            val digits = if (domain.unit == 3600000L) number else number % 60
+            val digits = unit.value(index)
             Box(Modifier.fillMaxWidth().height(wheelRowHeight).clickable {
                 scope.launch { state.animateScrollToItem(index) }
             }, contentAlignment = Alignment.Center) {
