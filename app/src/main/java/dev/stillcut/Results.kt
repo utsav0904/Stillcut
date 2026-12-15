@@ -1,0 +1,266 @@
+package dev.stillcut
+
+import android.graphics.BitmapFactory
+import androidx.compose.animation.*
+import androidx.compose.foundation.*
+import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.lazy.LazyRow
+import androidx.compose.foundation.lazy.itemsIndexed
+import androidx.compose.foundation.lazy.rememberLazyListState
+import androidx.compose.foundation.lazy.grid.*
+import androidx.compose.foundation.pager.HorizontalPager
+import androidx.compose.foundation.pager.rememberPagerState
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material3.*
+import androidx.compose.runtime.*
+import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.asImageBitmap
+import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+import kotlinx.coroutines.*
+import java.io.File
+
+@Composable
+fun Results(vm: Studio) {
+    val displayed = vm.visible
+    val picks = remember(vm.frames) { vm.frames.count { it.pick } }
+    val grid = rememberLazyGridState()
+    var detail by rememberSaveable { mutableStateOf(false) }
+    LaunchedEffect(vm.filter) { if (displayed.isNotEmpty()) grid.scrollToItem(0) }
+    LaunchedEffect(vm.screen) {
+        if (vm.screen == Screen.GRID && vm.selected in displayed.indices &&
+            grid.layoutInfo.visibleItemsInfo.none { it.index == vm.selected }) {
+            grid.scrollToItem(vm.selected)
+        }
+    }
+    Column(Modifier.fillMaxSize()) {
+        Row(Modifier.fillMaxWidth().padding(start = 14.dp, end = 14.dp, top = 14.dp, bottom = 16.dp),
+            verticalAlignment = Alignment.CenterVertically) {
+            RoundButton(R.drawable.ic_arrow_back, "Back to preview", action = vm::back)
+            Spacer(Modifier.width(14.dp))
+            Column(Modifier.weight(1f)) {
+                Heading("Frames")
+                Text(vm.range.label,
+                    fontSize = 13.sp, color = colors.onSurfaceVariant)
+            }
+            RoundButton(R.drawable.ic_info, "How AI picks work") { detail = true }
+        }
+        Row(Modifier.fillMaxWidth().horizontalScroll(rememberScrollState())
+            .padding(start = 16.dp, end = 16.dp, bottom = 16.dp),
+            horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            for (f in Filter.entries) {
+                val selected = vm.filter == f
+                val label = when (f) {
+                    Filter.ALL -> "All  ${vm.frames.size}"
+                    Filter.PICKS -> "AI picks  $picks"
+                    Filter.SAVED -> "Saved  ${vm.frames.count { vm.saved[it.timeUs] == true }}"
+                }
+                val bg by animateColorAsState(if (selected) colors.primary else colors.surfaceContainer, label = "Filter")
+                val fg = if (selected) colors.onPrimary else colors.onSurfaceVariant
+                Row(Modifier.clip(CircleShape).background(bg).clickable { vm.filter = f; vm.selected = 0 }
+                    .padding(horizontal = 16.dp).heightIn(min = 44.dp), verticalAlignment = Alignment.CenterVertically) {
+                    if (f == Filter.PICKS) {
+                        Symbol(R.drawable.ic_auto_awesome, size = 17.dp, tint = fg)
+                        Spacer(Modifier.width(6.dp))
+                    }
+                    Text(label, color = fg, fontSize = 14.sp, fontWeight = FontWeight.Bold)
+                }
+            }
+        }
+        if (displayed.isEmpty()) {
+            Column(Modifier.fillMaxSize().padding(32.dp), verticalArrangement = Arrangement.Center,
+                horizontalAlignment = Alignment.CenterHorizontally) {
+                val ai = vm.filter == Filter.PICKS
+                Symbol(if (ai) R.drawable.ic_auto_awesome else R.drawable.ic_photo_library,
+                    size = 44.dp, tint = colors.primary)
+                Spacer(Modifier.height(15.dp))
+                Heading(if (ai) "No clear picks" else "No saved frames")
+                Spacer(Modifier.height(8.dp))
+                Text(if (ai) "None of these frames passed the sharpness and exposure checks."
+                    else "Open a frame and tap Save to gallery to keep it.",
+                    color = colors.onSurfaceVariant, textAlign = TextAlign.Center, lineHeight = 23.sp)
+                TextButton(onClick = { vm.filter = Filter.ALL }) { Text("View all frames") }
+            }
+        } else {
+            LazyVerticalGrid(GridCells.Adaptive(111.dp), state = grid,
+                contentPadding = PaddingValues(start = 12.dp, end = 12.dp, bottom = 20.dp),
+                horizontalArrangement = Arrangement.spacedBy(6.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                itemsIndexed(displayed, key = { _, frame -> frame.timeUs }) { index, frame ->
+                    Box(Modifier.animateItem().aspectRatio(.94f).clip(RoundedCornerShape(16.dp))
+                        .background(colors.surfaceContainer).clickable { vm.view(index) }) {
+                        Thumbnail(vm.dir, frame, Modifier.fillMaxSize())
+                        if (vm.opening == frame.timeUs) {
+                            CircularProgressIndicator(Modifier.align(Alignment.Center).size(24.dp), color = Color.White, strokeWidth = 2.dp)
+                        }
+                        if (frame.pick) {
+                            Row(Modifier.align(Alignment.TopStart).padding(7.dp)
+                                .background(Lime, CircleShape).padding(5.dp), verticalAlignment = Alignment.CenterVertically) {
+                                Symbol(R.drawable.ic_auto_awesome, if (frame.best) "Best frame" else "AI pick", 18.dp, Ink)
+                                if (frame.best) Text(" Best ", color = Ink, fontWeight = FontWeight.ExtraBold, fontSize = 11.sp)
+                            }
+                        }
+                        if (vm.saved[frame.timeUs] == true) {
+                            Box(Modifier.align(Alignment.TopEnd).padding(7.dp).background(Ink, CircleShape).padding(4.dp)) {
+                                Symbol(R.drawable.ic_check, "Saved", 16.dp, Color.White)
+                            }
+                        }
+                        Text(clock(frame.timeUs / 1000, vm.range.mode == Mode.ALL),
+                            Modifier.align(Alignment.BottomStart).padding(7.dp)
+                                .background(Color.Black.copy(.60f), CircleShape).padding(horizontal = 8.dp, vertical = 3.dp),
+                            fontWeight = FontWeight.Bold, fontSize = 11.sp, color = Color.White)
+                    }
+                }
+            }
+        }
+    }
+    if (detail) AlertDialog(onDismissRequest = { detail = false }, title = { Heading("AI picks") },
+        text = { Text("An on-device model checks image detail for blur. The sparkle marks sharp, well-exposed frames, with up to one pick per second. Similar nearby shots are skipped. Best marks the highest-scoring pick.\n\nTap a frame to see it in full. Swipe or tap either edge to move between frames.",
+            fontFamily = Manrope, lineHeight = 22.sp) },
+        confirmButton = { TextButton(onClick = { detail = false }) { Text("Got it") } })
+}
+
+@Composable
+private fun Thumbnail(dir: File, frame: Frame, modifier: Modifier, scale: ContentScale = ContentScale.Crop) {
+    val image by produceState<android.graphics.Bitmap?>(null, dir, frame.timeUs) {
+        value = withContext(Dispatchers.IO) { BitmapFactory.decodeFile(dir.thumb(frame.timeUs).absolutePath) }
+    }
+    image?.let { Image(it.asImageBitmap(), null, modifier, contentScale = scale) }
+}
+
+@Composable
+fun Viewer(vm: Studio) {
+    val frames = vm.visible
+    val clip = vm.clip ?: return
+    if (frames.isEmpty()) return
+    val pager = rememberPagerState(vm.selected.coerceIn(frames.indices)) { frames.size }
+    val scope = rememberCoroutineScope()
+    val context = LocalContext.current
+    val index = pager.currentPage.coerceIn(frames.indices)
+    val frame = frames[index]
+    val strip = rememberLazyListState()
+    val saved = vm.saved[frame.timeUs] == true
+    fun go(i: Int) {
+        if (i in frames.indices) scope.launch { pager.animateScrollToPage(i) }
+    }
+    LaunchedEffect(index) { vm.selected = index }
+    LaunchedEffect(pager.settledPage) {
+        if (vm.preparedFrame(frames[pager.settledPage].timeUs) == null) vm.releasePrepared()
+    }
+    BoxWithConstraints(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+        val short = maxHeight < 530.dp
+        Column(Modifier.widthIn(max = 1000.dp).fillMaxSize(), horizontalAlignment = Alignment.CenterHorizontally) {
+            Row(Modifier.fillMaxWidth().padding(horizontal = 14.dp, vertical = if (short) 0.dp else 10.dp),
+                verticalAlignment = Alignment.CenterVertically) {
+                RoundButton(R.drawable.ic_close, "Close viewer", Color.White.copy(.10f), Color.White, action = vm::back)
+                Column(Modifier.weight(1f), horizontalAlignment = Alignment.CenterHorizontally) {
+                    Text("Frame ${index+1} of ${frames.size}", fontWeight = FontWeight.Bold, fontSize = 17.sp,
+                        color = Color.White)
+                    Text(clock(frame.timeUs / 1000, true), color = Color.White.copy(.7f), fontSize = 13.sp)
+                }
+                Box(Modifier.size(48.dp), contentAlignment = Alignment.Center) {
+                    if (frame.pick) Box(Modifier.size(38.dp).background(Lime, CircleShape),
+                        contentAlignment = Alignment.Center) {
+                        Symbol(R.drawable.ic_auto_awesome, if (frame.best) "Best frame" else "AI pick", 21.dp, Ink)
+                    }
+                }
+            }
+            Box(Modifier.fillMaxWidth().weight(1f), contentAlignment = Alignment.Center) {
+                HorizontalPager(state = pager, beyondViewportPageCount = 1, modifier = Modifier.fillMaxSize(), key = { frames[it].timeUs }) { page ->
+                    val item = frames[page]
+                    val dir = vm.dir
+                    var failed by remember(item.timeUs) { mutableStateOf(false) }
+                    val image by produceState(vm.preparedFrame(item.timeUs), dir, item.timeUs) {
+                        if (value == null) {
+                            try {
+                                value = withContext(Dispatchers.IO) {
+                                    context.readFrame(clip, dir, item.timeUs).also { it.prepareToDraw() }
+                                }
+                            } catch (e: Exception) {
+                                if (e is CancellationException) throw e
+                                failed = true
+                            }
+                        }
+                    }
+                    Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+                        val full = image
+                        if (full != null) {
+                            Image(full.asImageBitmap(), "Frame ${page+1}", Modifier.fillMaxSize(),
+                                contentScale = ContentScale.Fit, filterQuality = androidx.compose.ui.graphics.FilterQuality.High)
+                        } else if (failed) {
+                            Text("Couldn’t open frame", color = Color.White)
+                        } else CircularProgressIndicator(Modifier.size(26.dp), color = Color.White, strokeWidth = 2.dp)
+                        Row(Modifier.fillMaxSize()) {
+                            Box(Modifier.fillMaxHeight().weight(.25f).clickable(enabled = page > 0,
+                                onClickLabel = "Previous frame") { go(page - 1) })
+                            Spacer(Modifier.weight(.5f))
+                            Box(Modifier.fillMaxHeight().weight(.25f).clickable(enabled = page < frames.lastIndex,
+                                onClickLabel = "Next frame") { go(page + 1) })
+                        }
+                    }
+                }
+            }
+            if (!short) {
+                Crossfade(frame.best to (frame.pick to frame.clear), label = "Pick label") { (best, detail) ->
+                    val (pick, clear) = detail
+                    val label = when {
+                        best -> "Best frame"
+                        pick -> "AI pick"
+                        clear -> "Clear frame"
+                        else -> "Unmarked"
+                    }
+                    Row(Modifier.padding(vertical = 14.dp)
+                        .background(if (pick) Lime else Color.White.copy(.12f), CircleShape)
+                        .padding(horizontal = 14.dp, vertical = 7.dp), verticalAlignment = Alignment.CenterVertically) {
+                        if (pick) {
+                            Symbol(R.drawable.ic_auto_awesome, size = 17.dp, tint = Ink)
+                            Spacer(Modifier.width(6.dp))
+                        }
+                        Text(label, color = if (pick) Ink else Color.White, fontWeight = FontWeight.Bold, fontSize = 13.sp)
+                    }
+                }
+                BoxWithConstraints(Modifier.fillMaxWidth()) {
+                    val pad = (maxWidth - 51.dp) / 2
+                    LaunchedEffect(index) { strip.animateScrollToItem(index) }
+                    LazyRow(state = strip, contentPadding = PaddingValues(horizontal = pad),
+                        horizontalArrangement = Arrangement.spacedBy(5.dp)) {
+                        itemsIndexed(frames, key = { _, f -> f.timeUs }) { n, f ->
+                            val shape = RoundedCornerShape(11.dp)
+                            Box(Modifier.size(51.dp, 60.dp).clip(shape)
+                                .then(if (n == index) Modifier.border(2.dp, Lime, shape).padding(4.dp) else Modifier)
+                                .clip(RoundedCornerShape(8.dp)).clickable { go(n) }) {
+                                Thumbnail(vm.dir, f, Modifier.fillMaxSize())
+                                if (f.pick) Box(Modifier.align(Alignment.BottomCenter).padding(4.dp)
+                                    .size(6.dp).background(Lime, CircleShape))
+                            }
+                        }
+                    }
+                }
+            }
+            Row(Modifier.widthIn(max = 400.dp).fillMaxWidth().padding(horizontal = 18.dp,
+                vertical = if (short) 2.dp else 20.dp), verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+                val saving = vm.saving == frame.timeUs
+                Button(onClick = { vm.save(frame) }, enabled = !saved && vm.saving == null,
+                    modifier = Modifier.weight(1f).heightIn(min = if (short) 46.dp else 56.dp),
+                    contentPadding = PaddingValues(6.dp),
+                    colors = ButtonDefaults.buttonColors(containerColor = Color(0xFFD0C3FF), contentColor = Ink,
+                        disabledContainerColor = Color.White.copy(.14f), disabledContentColor = Color.White)) {
+                    if (saving) CircularProgressIndicator(Modifier.size(20.dp), color = Color.White, strokeWidth = 2.dp)
+                    else Symbol(if (saved) R.drawable.ic_check else R.drawable.ic_download, size = 22.dp)
+                    Spacer(Modifier.width(8.dp))
+                    Text(when { saved -> "Saved"; saving -> "Saving…"; else -> "Save to gallery" },
+                        fontFamily = Manrope, fontWeight = FontWeight.Bold, fontSize = 16.sp)
+                }
+            }
+        }
+    }
+}

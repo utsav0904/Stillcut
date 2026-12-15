@@ -1,0 +1,5 @@
+cmake_minimum_required(VERSION 3.22.1)
+project(stillcut LANGUAGES C)
+add_library(pixels SHARED pixels.c)
+target_compile_options(pixels PRIVATE -O3 -Wall -Wextra)
+target_link_libraries(pixels jnigraphics)
