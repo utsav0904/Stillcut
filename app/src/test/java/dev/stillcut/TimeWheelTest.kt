@@ -4,6 +4,28 @@ import org.junit.Assert.*
 import org.junit.Test
 
 class TimeWheelTest {
+    @Test fun matchingTimesStayQuietUntilExtraction() {
+        for (time in listOf(0L, 1250L)) {
+            val range = TimeRange(time, time)
+            assertNull(range.editingError(5000))
+            assertEquals("Start and end can’t be the same.", range.error(5000))
+            assertNull(range.selection(5000))
+        }
+        assertEquals("End is out of bounds.", TimeRange(0, 6000).editingError(5000))
+    }
+
+    @Test fun nextFramesRepeatTheDurationAndStopAtTheClipEnd() {
+        assertEquals(TimeRange(2000, 3000), Selection(1000, 2000).nextRange(8000))
+        val next = Selection(0, 2000, Mode.SECOND, interval = 2).nextRange(6500)!!
+        assertEquals(TimeRange(2000, 4000, Mode.SECOND, interval = 2), next)
+        val last = next.selection(6500)!!.nextRange(6500)!!
+        assertEquals(TimeRange(4000, 6000, Mode.SECOND, interval = 2), last)
+        assertEquals(6500L, last.selection(6500)!!.endMs)
+        assertNull(last.selection(6500)!!.nextRange(6500))
+        assertEquals(TimeRange(3750, 4100), Selection(1250, 3750).nextRange(4100))
+        assertNull(Selection(0, 1000).nextRange(1000))
+    }
+
     @Test fun allFramesIsTheDefaultEvenWithNearDuplicates() {
         val range = Selection(0, 1000)
         val repeated = List(60) { Frame(it * 1_000_000L / 60, .95f, .80f, 3L) }

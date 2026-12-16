@@ -285,7 +285,6 @@ private fun AiSettings(a: AiOptions, update: (AiOptions) -> Unit) {
 
 @Composable
 private fun StorageSettings(vm: Studio) {
-    val p = vm.settings
     val info = vm.storage
     var confirm by rememberSaveable { mutableStateOf(false) }
     Group("On this device") {
@@ -294,11 +293,8 @@ private fun StorageSettings(vm: Studio) {
         Entry(if (vm.clearing) "Clearing…" else "Clear temporary files",
             info?.let { fileSize(it.temporary) + " in previews" } ?: "Checking…",
             R.drawable.ic_folder, enabled = !vm.clearing && info != null && info.temporary > 0) { confirm = true }
-        Toggle("Clean up on launch", p.cleanup, "Remove previews left behind by interrupted sessions.") {
-            vm.update(p.copy(cleanup = it))
-        }
     }
-    Text("Leaving the frame grid removes that session’s previews. Clearing temporary files never removes videos or saved photos.",
+    Text("Temporary frames are removed when you leave the grid, switch intervals or close Stillcut. Returning to the Home screen of your phone keeps the session open. Saved photos and videos are never removed.",
         Modifier.padding(14.dp), color = colors.onSurfaceVariant, lineHeight = 20.sp, fontSize = 14.sp)
     if (confirm) Confirm("Clear temporary files?", "Only temporary Stillcut previews will be deleted.", "Clear",
         { confirm = false }) {

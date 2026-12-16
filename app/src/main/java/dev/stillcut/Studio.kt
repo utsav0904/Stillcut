@@ -10,7 +10,6 @@ import androidx.lifecycle.viewModelScope
 import kotlinx.coroutines.*
 import java.io.File
 import java.util.Locale
-import java.util.UUID
 
 enum class Screen { HOME, PLAYER, WORKING, GRID, VIEWER, SETTINGS }
 enum class Filter { ALL, PICKS, SAVED }
@@ -45,7 +44,7 @@ class Studio(private val app: Application) : AndroidViewModel(app) {
     var playhead = 0L
     var frames by mutableStateOf<List<Frame>>(emptyList())
         private set
-    var dir: File = app.cacheDir
+    var previews by mutableStateOf<PreviewStore?>(null)
         private set
     var progress by mutableFloatStateOf(0f)
         private set
@@ -73,15 +72,9 @@ class Studio(private val app: Application) : AndroidViewModel(app) {
     private var work: Job? = null
     private var thumbnails: Job? = null
     private val cache = File(app.cacheDir, "previews")
-    private val clean = CoroutineScope(SupervisorJob() + Dispatchers.IO)
-    private var cleanupJob: Job? = null
-
-    init {
-        if (settings.cleanup) {
-            // Snapshot previous sessions before a new job can create its preview directory.
-            val previous = cache.listFiles()
-            cleanupJob = clean.launch { previous?.forEach { it.deleteRecursively() } }
-        }
+    // Older versions used named JPEGs. Remove them even if startup cleanup used to be off.
+    private var cleanupJob: Job = viewModelScope.launch(Dispatchers.IO) {
+        cache.deleteRecursively()
     }
 
     fun openSettings() {
@@ -92,7 +85,7 @@ class Studio(private val app: Application) : AndroidViewModel(app) {
 
     fun refreshStorage() {
         viewModelScope.launch {
-            cleanupJob?.join()
+            cleanupJob.join()
             storage = withContext(Dispatchers.IO) { cache.previewStorage(app.cacheDir) }
         }
     }
@@ -102,7 +95,7 @@ class Studio(private val app: Application) : AndroidViewModel(app) {
         clearing = true
         viewModelScope.launch {
             try {
-                cleanupJob?.join()
+                cleanupJob.join()
                 // New extraction cannot start during this operation. Only remove preview files.
                 val cleared = withContext(Dispatchers.IO) {
                     val success = !cache.exists() || cache.deleteRecursively()
@@ -146,26 +139,31 @@ class Studio(private val app: Application) : AndroidViewModel(app) {
         val video = clip ?: return
         val selection = draft.selection(video.duration) ?: return
         range = selection
-        val folder = File(cache, UUID.randomUUID().toString())
+        val previous = cleanupJob
         progress = 0f
         decoded = 0
         filter = Filter.ALL
         selected = 0
         screen = Screen.WORKING
+        val rules = settings.ai
         work = viewModelScope.launch {
+            var pending: PreviewStore? = null
             try {
-                frames = withContext(Dispatchers.Default) {
-                    check(folder.mkdirs())
-                    app.extract(video, selection, folder, settings.ai) { fraction, count ->
+                previous.join()
+                val results = withContext(Dispatchers.Default) {
+                    val session = PreviewStore(cache)
+                    pending = session
+                    app.extract(video, selection, session, rules) { fraction, count ->
                         ensureActive()
                         progress = fraction
                         decoded = count
                     }
                 }
-                dir = folder
+                previews = pending
+                pending = null
+                frames = results
                 screen = Screen.GRID
             } catch (e: Exception) {
-                clean.launch { folder.deleteRecursively() }
                 if (e is CancellationException) throw e
                 screen = Screen.PLAYER
                 Log.e("Stillcut", "Decode failed", e)
@@ -174,20 +172,22 @@ class Studio(private val app: Application) : AndroidViewModel(app) {
                     "No frames in range" -> "No frames here. Select a longer range."
                     else -> "Couldn’t decode this clip. Try another video or range."
                 }
+            } finally {
+                // Also runs if cancellation wins the handoff back to the UI.
+                pending?.close()
             }
         }
     }
 
     fun view(index: Int) {
         if (screen != Screen.GRID || opening != null || confirmDiscard) return
-        val video = clip ?: return
         val us = visible.getOrNull(index)?.timeUs ?: return
-        val folder = dir
+        val session = previews ?: return
         opening = us
         work = viewModelScope.launch {
             try {
                 val bitmap = withContext(Dispatchers.IO) {
-                    app.readFrame(video, folder, us).also { it.prepareToDraw() }
+                    session.readFrame(us).also { it.prepareToDraw() }
                 }
                 if (screen == Screen.GRID && visible.getOrNull(index)?.timeUs == us) {
                     prepared = us to bitmap
@@ -205,11 +205,11 @@ class Studio(private val app: Application) : AndroidViewModel(app) {
         val video = clip ?: return
         val us = frame.timeUs
         if (saving != null || saved[us] == true) return
-        val folder = dir
+        val session = previews ?: return
         saving = us
         viewModelScope.launch {
             try {
-                withContext(Dispatchers.IO) { app.export(video, folder, us, settings.output) }
+                withContext(Dispatchers.IO) { app.export(video, session, us, settings.output) }
                 if (clip == video) {
                     saved[us] = true
                     message = "Saved to ${settings.output.path}"
@@ -223,11 +223,28 @@ class Studio(private val app: Application) : AndroidViewModel(app) {
     }
 
     private fun removePreviews() {
-        val folder = dir
-        if (folder.parentFile == cache) cleanupJob = clean.launch { folder.deleteRecursively() }
+        val session = previews
+        previews = null
+        prepared = null
+        opening = null
+        frames = emptyList()
+        selected = 0
+        filter = Filter.ALL
+        decoded = 0
+        progress = 0f
+        session?.close()
     }
 
     fun keepReviewing() { confirmDiscard = false }
+
+    fun nextFrames() {
+        if (screen != Screen.GRID || saving != null || opening != null || confirmDiscard) return
+        val next = range.nextRange(clip?.duration ?: return) ?: return
+        discard()
+        draft = next
+        playhead = next.startMs
+        runExtraction()
+    }
 
     fun discard() {
         if (screen != Screen.GRID || saving != null) return
@@ -244,10 +261,15 @@ class Studio(private val app: Application) : AndroidViewModel(app) {
             Screen.PLAYER -> {
                 thumbnails?.cancel()
                 timeline = emptyList()
+                saved.clear()
+                clip = null
                 screen = Screen.HOME
             }
             Screen.WORKING -> {
-                work?.cancel()
+                work?.let {
+                    it.cancel()
+                    cleanupJob = it
+                }
                 screen = Screen.PLAYER
             }
             Screen.GRID -> when {
@@ -264,7 +286,12 @@ class Studio(private val app: Application) : AndroidViewModel(app) {
     }
 
     override fun onCleared() {
+        work?.cancel()
+        thumbnails?.cancel()
         removePreviews()
+        timeline = emptyList()
+        saved.clear()
+        clip = null
         super.onCleared()
     }
 }

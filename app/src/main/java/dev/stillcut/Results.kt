@@ -1,6 +1,5 @@
 package dev.stillcut
 
-import android.graphics.BitmapFactory
 import androidx.compose.animation.*
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.*
@@ -28,10 +27,20 @@ import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import kotlinx.coroutines.*
-import java.io.File
+import java.io.IOException
+
+private fun noPicksMessage(frames: List<Frame>, ai: AiOptions): String = when {
+    ai.exposure && frames.any { it.focus >= ai.sensitivity.threshold } ->
+        "Sharp detail was detected, but exposure was too low or high. Try a different range or turn off Prioritize exposure in Settings → AI picks."
+    ai.sensitivity != Sensitivity.RELAXED && frames.any {
+        it.focus >= Sensitivity.RELAXED.threshold && (!ai.exposure || it.exposure >= .35f)
+    } -> "Try Relaxed sensitivity in Settings → AI picks and extract this range again."
+    else -> "There wasn’t enough sharp detail in this range. Try a steadier moment or a longer interval."
+}
 
 @Composable
 fun Results(vm: Studio) {
+    val session = vm.previews ?: return
     val displayed = vm.visible
     val motion = vm.settings.motion
     val tick = rememberTick()
@@ -39,6 +48,30 @@ fun Results(vm: Studio) {
     val picks = remember(vm.frames) { vm.frames.count { it.pick } }
     val grid = rememberLazyGridState()
     var detail by rememberSaveable { mutableStateOf(false) }
+    val video = vm.clip ?: return
+    val next = vm.range.nextRange(video.duration)?.selection(video.duration)
+    var confirmNext by rememberSaveable(vm.range.startMs) { mutableStateOf(false) }
+    val unsaved = vm.frames.size - vm.frames.count { vm.saved[it.timeUs] == true }
+    val estimated = next?.estimatedBytes(video)
+    val context = LocalContext.current
+    val free = remember(vm.range) { context.cacheDir.usableSpace }
+    val warnStorage = vm.settings.warnLarge && needsStorageWarning(estimated, free)
+    if (confirmNext && next != null) {
+        val prompt = buildString {
+            append("Extract ${next.label}?")
+            if (unsaved > 0) {
+                append("\n\nThis replaces $unsaved unsaved ${if (unsaved == 1) "frame" else "frames"}. Saved photos will stay in your gallery.")
+            }
+            if (warnStorage) {
+                append("\n\n")
+                append(if (estimated == null) "Temporary space is unknown." else "Estimated temporary space is ${fileSize(estimated)}.")
+            }
+        }
+        Confirm("Next frames", prompt, "Extract next", { confirmNext = false }) {
+            confirmNext = false
+            vm.nextFrames()
+        }
+    }
     LaunchedEffect(vm.filter) { if (displayed.isNotEmpty()) grid.scrollToItem(0) }
     LaunchedEffect(vm.screen) {
         if (vm.screen == Screen.GRID && vm.selected in displayed.indices &&
@@ -50,11 +83,21 @@ fun Results(vm: Studio) {
         Row(Modifier.fillMaxWidth().padding(start = 14.dp, end = 14.dp, top = 14.dp, bottom = 16.dp),
             verticalAlignment = Alignment.CenterVertically) {
             RoundButton(R.drawable.ic_arrow_back, "Back to preview", action = vm::back)
-            Spacer(Modifier.width(14.dp))
+            Spacer(Modifier.width(10.dp))
             Column(Modifier.weight(1f)) {
                 Heading("Frames")
                 Text(vm.range.label,
                     fontSize = 13.sp, color = colors.onSurfaceVariant)
+            }
+            if (next != null) {
+                FilledTonalButton(
+                    enabled = vm.saving == null && vm.opening == null && vm.screen == Screen.GRID,
+                    contentPadding = PaddingValues(horizontal = 12.dp),
+                    onClick = {
+                        tick()
+                        if (unsaved > 0 || warnStorage) confirmNext = true else vm.nextFrames()
+                    }
+                ) { Text("Next frames", fontFamily = Manrope, fontWeight = FontWeight.Bold, fontSize = 13.sp) }
             }
             if (ai.enabled) RoundButton(R.drawable.ic_info, "How AI picks work") { detail = true }
         }
@@ -67,7 +110,7 @@ fun Results(vm: Studio) {
                 val label = when (f) {
                     Filter.ALL -> "All  ${vm.frames.size}"
                     Filter.PICKS -> "AI picks  $picks"
-                    Filter.SAVED -> "Saved  ${vm.frames.count { vm.saved[it.timeUs] == true }}"
+                    Filter.SAVED -> "Saved  ${vm.frames.size - unsaved}"
                 }
                 val bg by animateColorAsState(if (selected) colors.primary else colors.surfaceContainer,
                     animationSpec = tween(motion.duration(180)), label = "Filter")
@@ -91,7 +134,7 @@ fun Results(vm: Studio) {
                 Spacer(Modifier.height(15.dp))
                 Heading(if (emptyPicks) "No clear picks" else "No saved frames")
                 Spacer(Modifier.height(8.dp))
-                Text(if (emptyPicks) "None of these frames passed the sharpness and exposure checks."
+                Text(if (emptyPicks) noPicksMessage(vm.frames, ai)
                     else "Open a frame and tap Save to gallery to keep it.",
                     color = colors.onSurfaceVariant, textAlign = TextAlign.Center, lineHeight = 23.sp)
                 TextButton(onClick = { vm.filter = Filter.ALL }) { Text("View all frames") }
@@ -103,7 +146,7 @@ fun Results(vm: Studio) {
                 itemsIndexed(displayed, key = { _, frame -> frame.timeUs }) { index, frame ->
                     Box((if (motion == Motion.FULL) Modifier.animateItem() else Modifier).aspectRatio(.94f).clip(RoundedCornerShape(16.dp))
                         .background(colors.surfaceContainer).clickable { vm.view(index) }) {
-                        Thumbnail(vm.dir, frame, Modifier.fillMaxSize())
+                        Thumbnail(session, frame, Modifier.fillMaxSize())
                         if (vm.opening == frame.timeUs) {
                             CircularProgressIndicator(Modifier.align(Alignment.Center).size(24.dp), color = Color.White, strokeWidth = 2.dp)
                         }
@@ -141,9 +184,12 @@ fun Results(vm: Studio) {
 }
 
 @Composable
-private fun Thumbnail(dir: File, frame: Frame, modifier: Modifier, scale: ContentScale = ContentScale.Crop) {
-    val image by produceState<android.graphics.Bitmap?>(null, dir, frame.timeUs) {
-        value = withContext(Dispatchers.IO) { BitmapFactory.decodeFile(dir.thumb(frame.timeUs).absolutePath) }
+private fun Thumbnail(session: PreviewStore, frame: Frame, modifier: Modifier, scale: ContentScale = ContentScale.Crop) {
+    val image by produceState<android.graphics.Bitmap?>(null, session, frame.timeUs) {
+        value = withContext(Dispatchers.IO) {
+            // A grid can leave composition while its final thumbnail is being read.
+            try { session.readFrame(frame.timeUs, thumbnail = true) } catch (_: IOException) { null }
+        }
     }
     image?.let { Image(it.asImageBitmap(), null, modifier, contentScale = scale) }
 }
@@ -153,11 +199,10 @@ fun Viewer(vm: Studio) {
     val frames = vm.visible
     val motion = vm.settings.motion
     val tick = rememberTick()
-    val clip = vm.clip ?: return
+    val session = vm.previews ?: return
     if (frames.isEmpty()) return
     val pager = rememberPagerState(vm.selected.coerceIn(frames.indices)) { frames.size }
     val scope = rememberCoroutineScope()
-    val context = LocalContext.current
     val index = pager.currentPage.coerceIn(frames.indices)
     val frame = frames[index]
     val strip = rememberLazyListState()
@@ -192,13 +237,12 @@ fun Viewer(vm: Studio) {
             Box(Modifier.fillMaxWidth().weight(1f), contentAlignment = Alignment.Center) {
                 HorizontalPager(state = pager, beyondViewportPageCount = 1, modifier = Modifier.fillMaxSize(), key = { frames[it].timeUs }) { page ->
                     val item = frames[page]
-                    val dir = vm.dir
                     var failed by remember(item.timeUs) { mutableStateOf(false) }
-                    val image by produceState(vm.preparedFrame(item.timeUs), dir, item.timeUs) {
+                    val image by produceState(vm.preparedFrame(item.timeUs), session, item.timeUs) {
                         if (value == null) {
                             try {
                                 value = withContext(Dispatchers.IO) {
-                                    context.readFrame(clip, dir, item.timeUs).also { it.prepareToDraw() }
+                                    session.readFrame(item.timeUs).also { it.prepareToDraw() }
                                 }
                             } catch (e: Exception) {
                                 if (e is CancellationException) throw e
@@ -262,7 +306,7 @@ fun Viewer(vm: Studio) {
                             Box(Modifier.size(51.dp, 60.dp).clip(shape)
                                 .then(if (n == index) Modifier.border(2.dp, Lime, shape).padding(4.dp) else Modifier)
                                 .clip(RoundedCornerShape(8.dp)).clickable { go(n) }) {
-                                Thumbnail(vm.dir, f, Modifier.fillMaxSize())
+                                Thumbnail(session, f, Modifier.fillMaxSize())
                                 if (f.pick) Box(Modifier.align(Alignment.BottomCenter).padding(4.dp)
                                     .size(6.dp).background(Lime, CircleShape))
                             }

@@ -85,7 +85,6 @@ data class Preferences(
     val output: ExportOptions = ExportOptions(),
     val ai: AiOptions = AiOptions(),
     val warnLarge: Boolean = true,
-    val cleanup: Boolean = true,
 ) {
     fun initialRange(clipMs: Long) = TimeRange(
         endMs = when {
@@ -118,7 +117,6 @@ data class Preferences(
         putBoolean("best", ai.highlightBest)
         putBoolean("details", ai.details)
         putBoolean("warn", warnLarge)
-        putBoolean("cleanup", cleanup)
     }
 }
 
@@ -145,6 +143,5 @@ fun SharedPreferences.preferences(): Preferences {
             getBoolean("similar", true), getBoolean("exposure", true), getBoolean("best", true),
             getBoolean("details", false)),
         warnLarge = getBoolean("warn", true),
-        cleanup = getBoolean("cleanup", true)
     )
 }

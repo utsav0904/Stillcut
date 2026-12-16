@@ -3,6 +3,7 @@ package dev.stillcut
 import org.junit.Assert.*
 import org.junit.Test
 import java.io.File
+import java.nio.ByteBuffer
 
 class FocusTest {
     private val model = FocusModel(File("src/main/assets/focus.bin").readBytes())
@@ -10,6 +11,24 @@ class FocusTest {
     @Test fun flatTilesAreRejected() {
         for (level in listOf(0, 16, 80, 128, 200, 255))
             assertEquals(0f, model.predict(IntArray(1600) { level }), .001f)
+    }
+
+    @Test fun sharpCenteredSubjectIsDetectedEvenWithPaddedRowsAndCropOffset() {
+        val width = 960
+        val height = 540
+        val stride = 1008
+        val base = 3 * stride + 7
+        val bytes = ByteArray(base + stride * height) { 125 }
+        val sampler = FocusSampler(model)
+        val plane = ByteBuffer.wrap(bytes)
+        assertEquals(0f, sampler.score(plane, base, stride, width, height), .0001f)
+        // The old 4×4 grid missed this entire subject.
+        for (y in 215 until 325) for (x in 390 until 570) {
+            bytes[base + y * stride + x] = (if ((x / 8 + y / 8) % 2 == 0) 48 else 208).toByte()
+        }
+        val focus = sampler.score(plane, base, stride, width, height)
+        val result = markFrames(listOf(Frame(0, focus, .9f, 0)), Selection(0, 1000))
+        assertTrue("Center detail scored $focus", result.single().best)
     }
 
     @Test fun everySecondUsesRelativeBucketsAndIncludesPartialLastSecond() {

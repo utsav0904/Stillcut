@@ -67,6 +67,52 @@ class FocusModel(weights: ByteArray) {
     companion object { private val STEPS = intArrayOf(1, 2, 4) }
 }
 
+/** Reuse buffers for the lifetime of an extraction. Never resize the video or exported image. */
+internal class FocusSampler(private val model: FocusModel) {
+    private val patch = IntArray(40 * 40)
+    private val row = ByteArray(80)
+    private val next = ByteArray(80)
+    private val scores = FloatArray(25)
+
+    fun score(y: ByteBuffer, base: Int, stride: Int, width: Int, height: Int): Float {
+        val native = sample(y, base, stride, width, height, 1)
+        // Large, clean edges can look soft to a classifier trained on 40-pixel crops.
+        // Discount the second scale so native detail wins. Skip it if it cannot improve the score.
+        if (native >= .90f || minOf(width, height) < 480) return native
+        return maxOf(native, .90f * sample(y, base, stride, width, height, 2))
+    }
+
+    private fun sample(y: ByteBuffer, base: Int, stride: Int, w: Int, h: Int, step: Int): Float {
+        val size = 40 * step
+        for (i in scores.indices) {
+            // Preserve the original 4×4 coverage and fill its blind spot around the subject.
+            val cx = if (i < 16) (2 * (i % 4) + 1) * w / 8 else (7 + (i - 16) % 3) * w / 16
+            val cy = if (i < 16) (2 * (i / 4) + 1) * h / 8 else (7 + (i - 16) / 3) * h / 16
+            val x0 = (cx - size / 2).coerceIn(0, w - size)
+            val y0 = (cy - size / 2).coerceIn(0, h - size)
+            for (r in 0 until 40) {
+                val offset = base + (y0 + r * step) * stride + x0
+                y.position(offset)
+                y.get(row, 0, size)
+                if (step == 1) {
+                    for (j in 0 until 40) patch[r * 40 + j] = row[j].toInt() and 255
+                } else {
+                    y.position(offset + stride)
+                    y.get(next)
+                    for (j in 0 until 40) {
+                        val x = j * 2
+                        patch[r * 40 + j] = ((row[x].toInt() and 255) + (row[x + 1].toInt() and 255) +
+                            (next[x].toInt() and 255) + (next[x + 1].toInt() and 255)) / 4
+                    }
+                }
+            }
+            scores[i] = model.predict(patch)
+        }
+        scores.sort()
+        return (scores[24] + scores[23] + scores[22] + scores[21]) / 4
+    }
+}
+
 enum class Mode { ALL, SECOND }
 
 data class Selection(

@@ -31,6 +31,12 @@ data class TimeRange(
     }
 }
 
+/** Advance from the exclusive decoder boundary, including for millisecond selections. */
+fun Selection.nextRange(duration: Long): TimeRange? {
+    if (endMs >= duration) return null
+    return TimeRange(endMs, endMs + minOf(length, duration - endMs), mode, interval)
+}
+
 enum class TimeUnitPart(val millis: Long, val label: String, val shortLabel: String) {
     HOUR(3_600_000, "hours", "hr"),
     MINUTE(60_000, "minutes", "min"),

@@ -21,7 +21,7 @@ class SettingsTest {
             assertEquals(Preferences(dynamic = false), file.preferences())
             val prefs = Preferences(ThemeChoice.AMOLED, false, Accent.ORANGE, false, Motion.REDUCED,
                 Mode.SECOND, 4, 10, false, ExportOptions(PhotoFormat.PNG, 95, Resolution.HD, "Test", "Frame"),
-                AiOptions(false, Sensitivity.STRICT, false, false, false, true), false, false)
+                AiOptions(false, Sensitivity.STRICT, false, false, false, true), false)
             prefs.write(file)
             assertEquals(prefs, file.preferences())
             file.edit().putString("theme", "removed").putString("folder", "../file").putInt("interval", 0).apply()
