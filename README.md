@@ -13,7 +13,9 @@ Turn a video into full-resolution photos on Android 10 or later. Stillcut runs e
 
 1. Choose a clip, preview it, and swipe up to set the time range. Start with **00:00–00:01** or scroll the looping minute and second wheels.
 2. Choose **All frames** to keep every frame at its original resolution, or **Every second** to keep one candidate per second.
-3. Tap **Extract frames**. Look for the sparkle on AI picks, tap either edge to browse, and save your favorites to **Pictures/Stillcut**.
+3. Tap **Extract frames**. Look for the sparkle on AI picks, tap either edge to browse, and save your favorites to **Pictures/Stillcut** by default.
+
+Open **Settings** to change the theme, time range, extraction interval, AI picks and gallery output. **About Stillcut** includes the version, GitHub links, privacy information and offline license notices.
 
 A second of 4K footage at 60 fps produces 60 full-size JPEGs in **All frames** mode. Shorter ranges use less temporary storage.
 

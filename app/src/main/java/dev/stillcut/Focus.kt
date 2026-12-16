@@ -72,12 +72,21 @@ enum class Mode { ALL, SECOND }
 data class Selection(
     val startMs: Long, val endMs: Long, val mode: Mode = Mode.ALL,
     private val mergeTail: Boolean = false,
+    val interval: Int = 1,
 ) {
-    init { require(startMs >= 0 && endMs > startMs) }
+    init { require(startMs >= 0 && endMs > startMs && interval in 1..60) }
     val length get() = endMs - startMs
     private val selectedLength get() = if (mergeTail) length - endMs % 1000 else length
     val seconds get() = (selectedLength + 999) / 1000
-    fun bucket(timeUs: Long) = ((timeUs - startMs * 1000) / 1_000_000).coerceAtMost(seconds - 1)
+    private val step get() = if (mode == Mode.ALL) 1 else interval
+    val groups get() = (seconds + step - 1) / step
+    fun bucket(timeUs: Long) = ((timeUs - startMs * 1000) / (step * 1_000_000L)).coerceAtMost(groups - 1)
+
+    fun estimatedFrames(fps: Int): Long? = when {
+        mode == Mode.SECOND -> groups
+        fps <= 0 -> null
+        else -> (length * fps + 999) / 1000
+    }
 }
 
 data class Frame(
@@ -87,12 +96,13 @@ data class Frame(
     val signature: Long,
     val pick: Boolean = false,
     val best: Boolean = false,
+    val rules: AiOptions = AiOptions(),
 ) {
-    val clear get() = focus >= .75f && exposure >= .35f
-    val quality get() = focus * (.78f + .22f * exposure)
+    val clear get() = rules.enabled && focus >= rules.sensitivity.threshold && (!rules.exposure || exposure >= .35f)
+    val quality get() = if (rules.exposure) focus * (.78f + .22f * exposure) else focus
 }
 
-/** Rank one representative per second, suppressing visually similar neighboring picks. */
+/** Rank one representative per interval, suppressing visually similar neighboring picks. */
 fun markFrames(frames: List<Frame>, range: Selection): List<Frame> {
     val winners = frames.groupBy { range.bucket(it.timeUs) }.values.map { group ->
         group.maxWith(compareBy<Frame>({ it.clear }, { it.quality }))
@@ -102,7 +112,7 @@ fun markFrames(frames: List<Frame>, range: Selection): List<Frame> {
     val windows = HashMap<Long, MutableList<Frame>>()
     for (f in winners.filter { it.clear }.sortedByDescending { it.quality }) {
         val window = f.timeUs / 5_000_000
-        val duplicate = (window - 1..window + 1).any { slot ->
+        val duplicate = f.rules.skipSimilar && (window - 1..window + 1).any { slot ->
             windows[slot]?.any { other ->
                 abs(other.timeUs - f.timeUs) < 5_000_000 &&
                     java.lang.Long.bitCount(other.signature xor f.signature) < 10
@@ -114,6 +124,6 @@ fun markFrames(frames: List<Frame>, range: Selection): List<Frame> {
         windows.getOrPut(window) { ArrayList() }.add(f)
     }
     return (if (range.mode == Mode.ALL) frames else winners).map {
-        it.copy(pick = it.timeUs in chosen, best = it.timeUs == best)
+        it.copy(pick = it.timeUs in chosen, best = it.rules.highlightBest && it.timeUs == best)
     }
 }

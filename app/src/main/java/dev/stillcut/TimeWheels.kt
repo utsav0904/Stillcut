@@ -75,6 +75,8 @@ private val WheelBoundary = object : NestedScrollConnection {
 private fun WheelColumn(unit: TimeUnitPart, target: Int, duration: Long, label: String,
                         modifier: Modifier, motion: (String, Boolean) -> Unit, choose: (Int) -> Unit) {
     val state = rememberLazyListState(unit.row(target))
+    val tick = rememberTick()
+    val animate = LocalPreferences.current.motion == Motion.FULL
     val scope = rememberCoroutineScope()
     val callback by rememberUpdatedState(choose)
     val value by rememberUpdatedState(target)
@@ -83,6 +85,13 @@ private fun WheelColumn(unit: TimeUnitPart, target: Int, duration: Long, label: 
         val row = state.layoutInfo.visibleItemsInfo.firstOrNull()?.size ?: 1
         state.firstVisibleItemIndex + if (state.firstVisibleItemScrollOffset * 2 >= row) 1 else 0
     } }
+    LaunchedEffect(state, tick) {
+        var previous = centered
+        snapshotFlow { centered }.collect { row ->
+            if (state.isScrollInProgress && row != previous) tick()
+            previous = row
+        }
+    }
     // Only external edits (filmstrip, exact input or reset) should reposition a wheel.
     // Returning to the middle of the repeating list is invisible once the wheel has snapped.
     LaunchedEffect(target) {
@@ -111,7 +120,16 @@ private fun WheelColumn(unit: TimeUnitPart, target: Int, duration: Long, label: 
             val selected = distance == 0
             val digits = unit.value(index)
             Box(Modifier.fillMaxWidth().height(wheelRowHeight).clickable {
-                scope.launch { state.animateScrollToItem(index) }
+                scope.launch {
+                    if (animate) state.animateScrollToItem(index)
+                    else {
+                        state.scrollToItem(index)
+                        if (digits != value) {
+                            tick()
+                            callback(digits)
+                        }
+                    }
+                }
             }, contentAlignment = Alignment.Center) {
                 Text(digits.toString().padStart(2, '0'),
                     color = when (distance) {

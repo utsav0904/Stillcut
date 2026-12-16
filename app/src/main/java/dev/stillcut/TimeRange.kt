@@ -5,9 +5,13 @@ data class TimeRange(
     val startMs: Long = 0,
     val endMs: Long = 1000,
     val mode: Mode = Mode.ALL,
+    val interval: Int = 1,
 ) {
     fun change(start: Boolean, time: Long) =
         if (start) copy(startMs = time) else copy(endMs = time)
+
+    // The wheels can pass through the same instant while the user adjusts a range.
+    fun editingError(duration: Long) = if (startMs == endMs) null else error(duration)
 
     fun error(duration: Long): String? = when {
         startMs == endMs -> "Start and end can’t be the same."
@@ -23,7 +27,7 @@ data class TimeRange(
         // A subsecond clip fits entirely in the initial 00:00–00:01 window.
         val includeTail = endMs % 1000 == 0L && duration - endMs in 1..999L
         val actualEnd = if (includeTail) duration else minOf(endMs, duration)
-        return Selection(startMs, actualEnd, mode, mergeTail = includeTail)
+        return Selection(startMs, actualEnd, mode, mergeTail = includeTail, interval = interval)
     }
 }
 

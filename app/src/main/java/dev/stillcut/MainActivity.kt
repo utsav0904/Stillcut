@@ -21,7 +21,7 @@ import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.graphics.lerp
 import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.text.ExperimentalTextApi
@@ -30,7 +30,6 @@ import androidx.compose.ui.text.font.*
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
-import androidx.core.content.edit
 import androidx.core.view.WindowCompat
 import androidx.lifecycle.viewmodel.compose.viewModel
 
@@ -60,18 +59,51 @@ val Manrope = FontFamily(listOf(400, 500, 600, 700, 800).map {
 
 val colors: ColorScheme @Composable get() = MaterialTheme.colorScheme
 
+val LocalPreferences = staticCompositionLocalOf { Preferences() }
+
+@Composable
+fun rememberTick(): () -> Unit {
+    val view = LocalView.current
+    val enabled = LocalPreferences.current.haptics
+    return remember(view, enabled) {
+        {
+            if (enabled) view.performHapticFeedback(android.view.HapticFeedbackConstants.CLOCK_TICK)
+            Unit
+        }
+    }
+}
+
+private fun ColorScheme.withAccent(accent: Accent, dark: Boolean): ColorScheme {
+    val primary = Color(if (dark) accent.night else accent.day)
+    val foreground = if (dark) Ink else Color.White
+    val container = lerp(surface, primary, if (dark) .24f else .14f)
+    val onContainer = lerp(primary, onSurface, .32f)
+    return copy(primary = primary, onPrimary = foreground, surfaceTint = primary,
+        primaryContainer = container, onPrimaryContainer = onContainer,
+        secondary = primary, onSecondary = foreground,
+        secondaryContainer = container, onSecondaryContainer = onContainer)
+}
+
 class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         enableEdgeToEdge()
         setContent {
             val studio: Studio = viewModel()
-            val dark = isSystemInDarkTheme()
-            val prefs = remember { getSharedPreferences("display", MODE_PRIVATE) }
-            var deviceColors by remember { mutableStateOf(prefs.getBoolean("dynamic", false)) }
-            val scheme = if (deviceColors && Build.VERSION.SDK_INT >= 31) {
+            val prefs = studio.settings
+            val dark = when (prefs.theme) {
+                ThemeChoice.SYSTEM -> isSystemInDarkTheme()
+                ThemeChoice.LIGHT -> false
+                ThemeChoice.DARK, ThemeChoice.AMOLED -> true
+            }
+            val base = if (prefs.dynamic && Build.VERSION.SDK_INT >= 31) {
                 if (dark) dynamicDarkColorScheme(this) else dynamicLightColorScheme(this)
-            } else if (dark) Dark else Light
+            } else (if (dark) Dark else Light).withAccent(prefs.accent, dark)
+            val scheme = if (prefs.theme == ThemeChoice.AMOLED) base.copy(
+                surface = Color.Black, background = Color.Black, surfaceContainerLowest = Color.Black,
+                surfaceContainerLow = Color(0xFF101010), surfaceContainer = Color(0xFF151515),
+                surfaceContainerHigh = Color(0xFF222222), surfaceContainerHighest = Color(0xFF303030)
+            ) else base
             MaterialTheme(colorScheme = scheme) {
                 val view = LocalView.current
                 val isLight = !dark && studio.screen != Screen.VIEWER
@@ -80,15 +112,12 @@ class MainActivity : ComponentActivity() {
                         isAppearanceLightStatusBars = isLight
                         isAppearanceLightNavigationBars = isLight
                     }
-                    view.keepScreenOn = studio.screen == Screen.WORKING
+                    view.keepScreenOn = prefs.keepAwake && studio.screen == Screen.WORKING
                 }
-                CompositionLocalProvider(LocalContentColor provides scheme.onSurface, LocalTextStyle provides TextStyle(
+                CompositionLocalProvider(LocalPreferences provides prefs, LocalContentColor provides scheme.onSurface, LocalTextStyle provides TextStyle(
                     fontFamily = Manrope, fontSize = 16.sp, fontWeight = FontWeight.Medium
                 )) {
-                    Stillcut(studio, deviceColors) {
-                        deviceColors = it
-                        prefs.edit { putBoolean("dynamic", it) }
-                    }
+                    Stillcut(studio)
                 }
             }
         }
@@ -96,7 +125,8 @@ class MainActivity : ComponentActivity() {
 }
 
 @Composable
-private fun Stillcut(vm: Studio, dynamic: Boolean, setColors: (Boolean) -> Unit) {
+private fun Stillcut(vm: Studio) {
+    val motion = vm.settings.motion
     val picker = rememberLauncherForActivityResult(PickVisualMedia()) { uri ->
         uri?.let(vm::open)
     }
@@ -111,21 +141,33 @@ private fun Stillcut(vm: Studio, dynamic: Boolean, setColors: (Boolean) -> Unit)
     Box(Modifier.fillMaxSize().background(colors.surface)) {
         AnimatedContent(vm.screen, transitionSpec = {
             val sign = if (targetState.ordinal >= initialState.ordinal) 1 else -1
-            (fadeIn(tween(250)) + slideInHorizontally(tween(310)) { sign * it / 8 })
-                .togetherWith(fadeOut(tween(180)) + slideOutHorizontally(tween(220)) { -sign * it / 10 })
+            when (motion) {
+                Motion.OFF -> EnterTransition.None.togetherWith(ExitTransition.None)
+                Motion.REDUCED -> fadeIn(tween(100)).togetherWith(fadeOut(tween(80)))
+                Motion.FULL -> (fadeIn(tween(220)) + slideInHorizontally(tween(300)) { sign * it / 8 })
+                    .togetherWith(fadeOut(tween(160)) + slideOutHorizontally(tween(200)) { -sign * it / 10 })
+            }
         }, label = "Page") { screen ->
-            val bg = if (screen == Screen.VIEWER) Night else colors.surface
-            Box(Modifier.fillMaxSize().background(bg).safeDrawingPadding()) {
+            val bg = if (screen == Screen.VIEWER && vm.settings.theme != ThemeChoice.AMOLED) Night else colors.surface
+            Box(Modifier.fillMaxSize().background(bg).safeDrawingPadding(), contentAlignment = Alignment.TopCenter) {
                 when (screen) {
-                    Screen.HOME -> Welcome(vm.loading, dynamic, setColors) {
+                    Screen.HOME -> Welcome(vm.loading, vm::openSettings) {
                         picker.launch(PickVisualMediaRequest(PickVisualMedia.VideoOnly))
                     }
+                    Screen.SETTINGS -> Settings(vm)
                     Screen.PLAYER -> Editor(vm)
                     Screen.WORKING -> Analysis(vm)
                     Screen.GRID -> Results(vm)
                     Screen.VIEWER -> Viewer(vm)
                 }
             }
+        }
+        if (vm.confirmDiscard) {
+            val count = vm.frames.count { vm.saved[it.timeUs] != true }
+            AlertDialog(onDismissRequest = vm::keepReviewing, title = { Heading("Discard unsaved frames?") },
+                text = { Text("Leaving removes $count unsaved ${if (count == 1) "frame" else "frames"}. Photos saved to your gallery will stay there.") },
+                dismissButton = { TextButton(onClick = vm::keepReviewing) { Text("Keep reviewing") } },
+                confirmButton = { TextButton(onClick = vm::discard) { Text("Discard", color = colors.error) } })
         }
         SnackbarHost(snackbar, Modifier.align(Alignment.BottomCenter).navigationBarsPadding()
             .padding(bottom = if (vm.screen == Screen.VIEWER) 88.dp else 12.dp))
@@ -169,7 +211,7 @@ fun Heading(text: String, modifier: Modifier = Modifier) {
 
 @Composable
 fun Analysis(vm: Studio) {
-    val progress by androidx.compose.animation.core.animateFloatAsState(vm.progress, label = "Progress")
+    val progress by androidx.compose.animation.core.animateFloatAsState(vm.progress, tween(vm.settings.motion.duration(200)), label = "Progress")
     Column(Modifier.fillMaxSize().padding(32.dp).verticalScroll(rememberScrollState()),
         verticalArrangement = Arrangement.Center, horizontalAlignment = Alignment.CenterHorizontally) {
         Box(Modifier.size(144.dp), contentAlignment = Alignment.Center) {
@@ -178,9 +220,14 @@ fun Analysis(vm: Studio) {
             Symbol(R.drawable.ic_auto_awesome, size = 47.dp, tint = colors.primary)
         }
         Spacer(Modifier.height(36.dp))
-        Heading("Finding sharp frames")
+        Heading(if (vm.settings.ai.enabled) "Finding sharp frames" else "Extracting frames")
         Spacer(Modifier.height(10.dp))
-        Text("${vm.decoded} analyzed  ·  ${(100 * progress).toInt()}%", color = colors.onSurfaceVariant)
+        Text("${vm.decoded} processed  ·  ${(100 * progress).toInt()}%", color = colors.onSurfaceVariant)
+        vm.clip?.let { video ->
+            Spacer(Modifier.height(8.dp))
+            Text("${video.width} × ${video.height}  ·  ${vm.range.label}",
+                fontSize = 13.sp, color = colors.onSurfaceVariant)
+        }
         Spacer(Modifier.height(36.dp))
         OutlinedButton(onClick = vm::back) { Text("Cancel", fontFamily = Manrope) }
     }

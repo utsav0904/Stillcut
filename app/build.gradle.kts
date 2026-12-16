@@ -3,6 +3,15 @@ plugins {
     id("org.jetbrains.kotlin.android")
     id("org.jetbrains.kotlin.plugin.compose")
 }
+
+// Keep the in-app notices in sync with the repository copies.
+val licenseAssets = layout.buildDirectory.dir("generated/stillcutNotices")
+val syncNotices by tasks.registering(Sync::class) {
+    from(rootProject.file("LICENSE"), rootProject.file("docs/Manrope-OFL.txt"),
+        rootProject.file("docs/Material-Symbols-Apache.txt"))
+    into(licenseAssets.map { it.dir("notices") })
+}
+
 android {
     namespace = "dev.stillcut"
     compileSdk = 36
@@ -12,13 +21,17 @@ android {
         applicationId = "dev.stillcut"
         minSdk = 29
         targetSdk = 36
-        // Bump both on each release, including patches (next 0.0.3 / code 5).
+        // Bump both on each release, including patches (next 0.0.4 / code 6).
         // Codes 1 and 2 belong to earlier local builds.
-        versionCode = 4
-        versionName = "0.0.2"
+        versionCode = 5
+        versionName = "0.0.3"
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
     }
-    buildFeatures { compose = true }
+    buildFeatures {
+        compose = true
+        buildConfig = true
+    }
+    sourceSets.getByName("main").assets.srcDir(licenseAssets)
     compileOptions {
         sourceCompatibility = JavaVersion.VERSION_17
         targetCompatibility = JavaVersion.VERSION_17
@@ -37,6 +50,7 @@ android {
         }
     }
 }
+tasks.named("preBuild") { dependsOn(syncNotices) }
 kotlin { jvmToolchain(17) }
 
 dependencies {
