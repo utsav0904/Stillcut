@@ -3,6 +3,7 @@ package dev.stillcut
 import androidx.compose.animation.*
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.*
+import androidx.compose.foundation.gestures.snapping.rememberSnapFlingBehavior
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.itemsIndexed
@@ -18,8 +19,12 @@ import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.asImageBitmap
+import androidx.compose.ui.input.nestedscroll.NestedScrollConnection
+import androidx.compose.ui.input.nestedscroll.NestedScrollSource
+import androidx.compose.ui.input.nestedscroll.nestedScroll
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
@@ -27,6 +32,7 @@ import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import kotlinx.coroutines.*
+import kotlinx.coroutines.flow.collectLatest
 import java.io.IOException
 
 private fun noPicksMessage(frames: List<Frame>, ai: AiOptions): String = when {
@@ -208,7 +214,43 @@ fun Viewer(vm: Studio) {
     val zoomEnabled = vm.settings.zoomEnabled
     val zoom = remember(frame.timeUs, zoomEnabled) { mutableStateOf(FrameZoom()) }
     val enlarged by remember(zoom) { derivedStateOf { zoom.value.scale > 1f } }
-    val strip = rememberLazyListState()
+    val strip = rememberLazyListState(initialFirstVisibleItemIndex = index)
+    var scrubbing by remember { mutableStateOf(false) }
+    // Let the filmstrip drive until its fling has snapped. Scrolling it to follow
+    // a pager swipe or thumbnail tap must never feed back into the pager.
+    val scrubInput = remember {
+        object : NestedScrollConnection {
+            override fun onPreScroll(available: Offset, source: NestedScrollSource): Offset {
+                if (source == NestedScrollSource.UserInput && available.x != 0f) scrubbing = true
+                return Offset.Zero
+            }
+        }
+    }
+    LaunchedEffect(strip, pager) {
+        snapshotFlow {
+            if (!scrubbing) return@snapshotFlow null
+            val layout = strip.layoutInfo
+            val nearest = layout.visibleItemsInfo.minByOrNull {
+                distanceFromCenter(it.offset, it.size, layout.viewportStartOffset, layout.viewportEndOffset)
+            }
+            nearest?.index to strip.isScrollInProgress
+        }.collectLatest { position ->
+            if (position != null) {
+                val (target, moving) = position
+                if (target != null && target in 0 until pager.pageCount && target != pager.currentPage) {
+                    pager.requestScrollToPage(target)
+                }
+                if (!moving) {
+                    // A drag can briefly report idle before the snap fling starts.
+                    withFrameNanos { }
+                    if (!strip.isScrollInProgress) scrubbing = false
+                }
+            }
+        }
+    }
+    // Bound concurrent full-size decodes during a fast fling.
+    val decoder = remember { Dispatchers.IO.limitedParallelism(2) }
+    var lastShown by remember(session) { mutableStateOf<android.graphics.Bitmap?>(null) }
     val saved = vm.saved[frame.timeUs] == true
     fun go(i: Int) {
         if (i in frames.indices) scope.launch {
@@ -238,13 +280,15 @@ fun Viewer(vm: Studio) {
                 }
             }
             Box(Modifier.fillMaxWidth().weight(1f), contentAlignment = Alignment.Center) {
-                HorizontalPager(state = pager, userScrollEnabled = !enlarged, beyondViewportPageCount = 1, modifier = Modifier.fillMaxSize(), key = { frames[it].timeUs }) { page ->
+                HorizontalPager(state = pager, userScrollEnabled = !enlarged && !scrubbing,
+                    beyondViewportPageCount = if (scrubbing) 0 else 1,
+                    modifier = Modifier.fillMaxSize(), key = { frames[it].timeUs }) { page ->
                     val item = frames[page]
                     var failed by remember(item.timeUs) { mutableStateOf(false) }
                     val image by produceState(vm.preparedFrame(item.timeUs), session, item.timeUs) {
                         if (value == null) {
                             try {
-                                value = withContext(Dispatchers.IO) {
+                                value = withContext(decoder) {
                                     session.readFrame(item.timeUs).also { it.prepareToDraw() }
                                 }
                             } catch (e: Exception) {
@@ -255,11 +299,17 @@ fun Viewer(vm: Studio) {
                     }
                     Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
                         val full = image
+                        // Keep the last decoded photo on screen between 4K frames while dragging.
+                        if (page == index && full != null) SideEffect { lastShown = full }
                         if (full != null && zoomEnabled && page == index) {
                             ZoomableFrame(full, page, frames.size, zoom, ::go)
                         } else if (full != null) {
                             Image(full.asImageBitmap(), "Frame ${page+1}", Modifier.fillMaxSize(),
                                 contentScale = ContentScale.Fit, filterQuality = androidx.compose.ui.graphics.FilterQuality.High)
+                        } else if (scrubbing && page == index && lastShown != null) {
+                            lastShown?.let {
+                                Image(it.asImageBitmap(), null, Modifier.fillMaxSize(), contentScale = ContentScale.Fit)
+                            }
                         } else if (failed) {
                             Text("Couldn’t open frame", color = Color.White)
                         } else CircularProgressIndicator(Modifier.size(26.dp), color = Color.White, strokeWidth = 2.dp)
@@ -300,11 +350,15 @@ fun Viewer(vm: Studio) {
                         fontSize = 13.sp, modifier = Modifier.padding(bottom = 12.dp))
                 }
                 BoxWithConstraints(Modifier.fillMaxWidth()) {
-                    val pad = (maxWidth - 51.dp) / 2
-                    LaunchedEffect(index) {
-                        if (motion == Motion.FULL) strip.animateScrollToItem(index) else strip.scrollToItem(index)
+                    val pad = ((maxWidth - 51.dp) / 2).coerceAtLeast(0.dp)
+                    LaunchedEffect(index, scrubbing) {
+                        if (!scrubbing) {
+                            if (motion == Motion.FULL) strip.animateScrollToItem(index) else strip.scrollToItem(index)
+                        }
                     }
-                    LazyRow(state = strip, contentPadding = PaddingValues(horizontal = pad),
+                    LazyRow(state = strip, modifier = Modifier.nestedScroll(scrubInput),
+                        flingBehavior = rememberSnapFlingBehavior(strip),
+                        contentPadding = PaddingValues(horizontal = pad),
                         horizontalArrangement = Arrangement.spacedBy(5.dp)) {
                         itemsIndexed(frames, key = { _, f -> f.timeUs }) { n, f ->
                             val shape = RoundedCornerShape(11.dp)
@@ -323,7 +377,7 @@ fun Viewer(vm: Studio) {
                 vertical = if (short) 2.dp else 20.dp), verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(12.dp)) {
                 val saving = vm.saving == frame.timeUs
-                Button(onClick = { tick(); vm.save(frame) }, enabled = !saved && vm.saving == null,
+                Button(onClick = { tick(); vm.save(frame) }, enabled = !scrubbing && !saved && vm.saving == null,
                     modifier = Modifier.weight(1f).heightIn(min = if (short) 46.dp else 56.dp),
                     contentPadding = PaddingValues(6.dp),
                     colors = ButtonDefaults.buttonColors(containerColor = colors.primary, contentColor = colors.onPrimary,
