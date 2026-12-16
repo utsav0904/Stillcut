@@ -21,10 +21,10 @@ android {
         applicationId = "dev.stillcut"
         minSdk = 29
         targetSdk = 36
-        // Bump both on each release, including patches (next 0.0.6 / code 8).
+        // Bump both on each release, including patches (next 0.0.7 / code 9).
         // Codes 1 and 2 belong to earlier local builds.
-        versionCode = 7
-        versionName = "0.0.5"
+        versionCode = 8
+        versionName = "0.0.6"
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
     }
     buildFeatures {
