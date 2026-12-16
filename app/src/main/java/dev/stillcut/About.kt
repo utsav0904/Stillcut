@@ -40,12 +40,12 @@ private enum class Notice(val title: String, val asset: String? = null, val body
 All frames keeps each decoded frame. Interval mode keeps the strongest candidate in each interval, or the first frame if AI picks are off.
 
 A sparkle marks a recommendation. Open a frame and swipe or tap either edge to browse. Save photos before leaving the grid."""),
-    AI("How AI picks work", body = """A small model on your device checks fine detail in 16 areas of each frame. It compares focus and, if enabled, exposure. It can skip similar shots and mark the strongest pick.
+    AI("How AI picks work", body = """A small model on your device checks 25 areas of each frame, including the center. It also checks a second scale when needed on larger frames. It compares focus and, if enabled, exposure. It can skip similar shots and mark the strongest pick.
 
 A clip may have no picks. Texture, noise and low light can affect results. The model does not recognize people or know which moments matter to you."""),
     PRIVACY("Privacy", body = """Stillcut uses the Android picker to read the video you choose. Video decoding and AI analysis happen on this device. Stillcut has no internet permission and sends no video, usage data or analytics.
 
-Temporary frames are in the app cache. Leaving the grid discards them. You can clear leftover previews in Settings. Saved photos remain in your Pictures folder.
+Temporary frames use private storage only while the extraction is open. Leaving the grid or closing Stillcut releases them. Switching apps keeps the current session open. Saved photos remain in your Pictures folder.
 
 Preferences are stored on this device. GitHub links open outside Stillcut. Tapping the version copies only the app version, build number and Android version."""),
     LICENSE("Stillcut · Apache 2.0", "LICENSE"),

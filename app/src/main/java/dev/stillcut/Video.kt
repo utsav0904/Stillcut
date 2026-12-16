@@ -16,7 +16,7 @@ import android.provider.OpenableColumns
 import androidx.core.graphics.createBitmap
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.ensureActive
-import java.io.File
+import java.io.OutputStream
 import java.io.IOException
 import kotlin.math.abs
 import kotlin.math.roundToInt
@@ -123,10 +123,8 @@ private suspend fun Context.decode(clip: Clip, startUs: Long, endUs: Long,
     }
 }
 
-private class Analyzer(private val model: FocusModel) {
-    private val patch = IntArray(1600)
-    private val row = ByteArray(40)
-    private val scores = FloatArray(16)
+private class Analyzer(model: FocusModel) {
+    private val sampler = FocusSampler(model)
 
     fun analyze(image: Image, time: Long, rules: AiOptions): Frame {
         val crop = image.cropRect
@@ -137,19 +135,7 @@ private class Analyzer(private val model: FocusModel) {
         val w = crop.width()
         val h = crop.height()
         require(w >= 40 && h >= 40 && plane.pixelStride == 1)
-        for (i in 0..15) {
-            val x0 = ((2 * (i % 4) + 1) * w / 8 - 20).coerceIn(0, w - 40)
-            val y0 = ((2 * (i / 4) + 1) * h / 8 - 20).coerceIn(0, h - 40)
-            for (r in 0..39) {
-                y.position(base + (y0 + r) * stride + x0)
-                y.get(row)
-                for (j in 0..39) patch[r * 40 + j] = row[j].toInt() and 255
-            }
-            scores[i] = model.predict(patch)
-        }
-        scores.sort()
-        // A detailed subject can fill just part of the image. Require evidence from several tiles.
-        val confidence = (scores[15] + scores[14] + scores[13] + scores[12]) / 4
+        val confidence = sampler.score(y, base, stride, w, h)
         var signature = 0L
         var brightness = 0
         var clipped = 0
@@ -168,24 +154,19 @@ private class Analyzer(private val model: FocusModel) {
     }
 }
 
-fun File.thumb(us: Long) = File(this, "thumb_${us}.jpg")
-fun File.full(us: Long) = File(this, "frame_${us}.jpg")
-
 private fun allocateFrame(image: Image, clip: Clip): Bitmap {
     val crop = image.cropRect
     return if (clip.rotation % 180 == 0) createBitmap(crop.width(), crop.height())
         else createBitmap(crop.height(), crop.width())
 }
 
-private fun Bitmap.writeJpeg(target: File, quality: Int) {
-    target.outputStream().buffered(65536).use {
-        if (!compress(Bitmap.CompressFormat.JPEG, quality, it)) throw IOException("Write failed")
-    }
+private fun Bitmap.writeJpeg(output: OutputStream, quality: Int) {
+    if (!compress(Bitmap.CompressFormat.JPEG, quality, output)) throw IOException("Write failed")
 }
 
-/** Keep the full JPEG next to each grid thumbnail. The codec is never reopened on a normal tap. */
-suspend fun Context.extract(clip: Clip, range: Selection, dir: File,
+suspend fun Context.extract(clip: Clip, range: Selection, previews: PreviewStore,
                             rules: AiOptions = AiOptions(), progress: (Float, Int) -> Unit): List<Frame> {
+    val volume = cacheDir
     val analyzer = if (rules.enabled) Analyzer(FocusModel(assets.open("focus.bin").use { it.readBytes() })) else null
     val frames = ArrayList<Frame>()
     var seen = 0
@@ -205,13 +186,15 @@ suspend fun Context.extract(clip: Clip, range: Selection, dir: File,
     }
     fun store(frame: Frame) {
         val image = checkNotNull(buffer)
-        if (dir.usableSpace < 64L * 1024 * 1024 + image.byteCount) throw IOException("Low storage")
-        image.writeJpeg(dir.full(frame.timeUs), 100)
+        if (volume.usableSpace < 64L * 1024 * 1024 + image.byteCount) throw IOException("Low storage")
         val scale = minOf(1f, 360f / maxOf(image.width, image.height))
         val thumb = Bitmap.createScaledBitmap(image, (image.width * scale).roundToInt().coerceAtLeast(1),
             (image.height * scale).roundToInt().coerceAtLeast(1), true)
-        thumb.writeJpeg(dir.thumb(frame.timeUs), 89)
-        if (thumb !== image) thumb.recycle()
+        try {
+            previews.write(frame.timeUs, { image.writeJpeg(it, 100) }, { thumb.writeJpeg(it, 89) })
+        } finally {
+            if (thumb !== image) thumb.recycle()
+        }
         frames.add(frame)
     }
     try {
@@ -242,11 +225,9 @@ suspend fun Context.extract(clip: Clip, range: Selection, dir: File,
     return if (rules.enabled) markFrames(frames, range) else frames
 }
 
-/** Only re-read the source if Android evicted the cached file. Never upscale a thumbnail. */
-suspend fun Context.readFrame(clip: Clip, dir: File, timeUs: Long): Bitmap {
-    android.graphics.BitmapFactory.decodeFile(dir.full(timeUs).absolutePath)?.let { return it }
-    return decodeOriginal(clip, timeUs)
-}
+fun PreviewStore.readFrame(timeUs: Long, thumbnail: Boolean = false): Bitmap =
+    open(timeUs, thumbnail).use { android.graphics.BitmapFactory.decodeStream(it) }
+        ?: throw IOException("Frame unavailable")
 
 private suspend fun Context.decodeOriginal(clip: Clip, timeUs: Long): Bitmap {
     var result: Bitmap? = null
@@ -274,7 +255,7 @@ internal fun Bitmap.writePhoto(options: ExportOptions, stream: java.io.OutputStr
     }
 }
 
-suspend fun Context.export(clip: Clip, dir: File, us: Long, options: ExportOptions) {
+suspend fun Context.export(clip: Clip, previews: PreviewStore, us: Long, options: ExportOptions) {
     require(validName(options.folder) && validName(options.prefix))
     val values = ContentValues().apply {
         put(MediaStore.Images.Media.DISPLAY_NAME, options.fileName(System.currentTimeMillis(), us))
@@ -287,9 +268,8 @@ suspend fun Context.export(clip: Clip, dir: File, us: Long, options: ExportOptio
     try {
         val stream = contentResolver.openOutputStream(uri) ?: throw IOException("No output")
         stream.use { output ->
-            val file = dir.full(us)
-            if (options.canCopyOriginal && file.isFile && file.length() > 0) {
-                file.inputStream().use { it.copyTo(output, 65536) }
+            if (options.canCopyOriginal) {
+                previews.open(us).use { it.copyTo(output, 65536) }
             } else {
                 // Encode custom exports directly from the decoded pixels to avoid JPEG generation loss.
                 val bitmap = decodeOriginal(clip, us)

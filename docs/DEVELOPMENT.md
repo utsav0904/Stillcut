@@ -21,7 +21,7 @@ The gear on the home screen opens Settings. Preferences are local and survive re
 - **Extraction** sets the initial mode and range for new clips and Reset. The sampling interval can be 1–60 seconds. The last partial second is merged into the last selected interval. You can also control screen wake and large extraction warnings.
 - **Save photos** offers JPEG quality 80–100, PNG or WebP. Optional size limits fit the frame inside a 4K, 1080p or 720p box while preserving orientation and aspect ratio. Small frames are never enlarged. Folder names refer to a single subfolder of Pictures. A filename prefix is followed by the save time and video timestamp.
 - **AI picks** controls sensitivity, exposure weighting, similar-frame suppression, the Best badge and optional viewer details. With AI off, no model is loaded and interval mode keeps the first decoded frame per interval.
-- **Storage** shows available space and preview cache usage. Manual cleanup only targets the app’s previews directory. Startup cleanup removes abandoned sessions when enabled. Leaving results prompts before discarding unsaved frames.
+- **Storage** shows available space and preview cache usage. Manual cleanup only targets the app’s previews directory. Startup cleanup always removes leftover files from older versions. Leaving results prompts before discarding unsaved frames.
 - **About Stillcut** shows the developer, version and build number. Tap the version to copy the app and Android versions. GitHub links open externally. Help, privacy and license notices are available offline. The Gradle task `syncNotices` copies the repository license, Manrope license and Material Symbols license into generated assets.
 
 ## Build and verify
@@ -39,14 +39,14 @@ The installable APK is at `app/build/outputs/apk/local/app-local.apk`. This vari
 
 ### Versioning
 
-The current version is `0.0.3` with Android version code `5`. For the next improvement set `versionName` to `0.0.4` and `versionCode` to `6` in `app/build.gradle.kts`. Continue incrementing the patch number and the internal code for each subsequent update. Rebuilding the same version for testing does not change either number. Use the same signing key for compatible updates.
+The current version is `0.0.4` with Android version code `6`. For the next improvement set `versionName` to `0.0.5` and `versionCode` to `7` in `app/build.gradle.kts`. Continue incrementing the patch number and the internal code for each subsequent update. Rebuilding the same version for testing does not change either number. Use the same signing key for compatible updates.
 
 The decoder tests cover rotation, exact time ranges and all 90 source-sized JPEGs from two one-second 4K videos at 30 and 60 fps. The tests also check full-size opening without access to the source or a thumbnail. They use short generated test patterns in `app/src/androidTest/assets`. Recreate them with FFmpeg using `app/src/androidTest/make-fixtures.sh`. They never ship in the APK.
 
 ## How recommendations work
 
 - The decoder seeks to the previous sync frame, then reads presentation timestamps in microseconds. It scores every frame in the interval, including non-keyframes.
-- The local neural network examines luminance detail in 16 native-resolution patches. The four highest patch scores determine focus. At the default settings, frames need at least 0.75 focus and 0.35 exposure to be labeled clear.
+- The local neural network examines 25 luminance patches, including nine near the center. It averages the four highest scores. For frames with a short edge of at least 480 pixels and a native score below 0.90, it also checks patches at half scale. The higher of the native score and 90% of the half-scale score determines focus. At the default settings, frames need at least 0.75 focus and 0.35 exposure to be labeled clear.
 - Within each sampling interval, clear frames take priority. All frames mode ranks picks by second. The ranking combines model confidence with an exposure term. The best clear candidates are compared using a 64-bit visual difference hash. Similar shots less than five seconds apart receive at most one recommendation.
 - Relevance here means a clear, reasonably exposed and visually distinct moment. Stillcut does not recognize people, infer story importance, or detect closed eyes. Fine textures, strong noise, subtitles and low-detail scenes can affect the ranking.
 
@@ -66,7 +66,8 @@ OPENBLAS_NUM_THREADS=1 .venv/bin/python model/train.py
 
 ## Storage and limitations
 
-- Full JPEGs and thumbnails are temporary files in the app cache. Returning from the grid to the player removes them. Unsaved results do not survive process death. A canceled job deletes its temporary directory.
+- Each extraction uses one temporary file in the private `cache/previews` directory. Stillcut opens it and removes its directory entry before writing any pixels. Full JPEGs and thumbnails are read by offset through its open handle. This still uses storage while the session is active.
+- Leaving the grid, starting the next interval, canceling, failing or finishing the activity releases the interval. Process death also closes the handle. Switching apps or rotating the screen keeps the active session. Saved gallery photos are separate. Cleanup releases storage and bitmap references without guaranteeing physical overwriting of flash or RAM.
 - A small native converter in `app/src/main/cpp/pixels.c` reads decoder planes, honors their crop, stride, orientation and SDR color metadata, and writes a reusable full-size bitmap. The app stores each result as a JPEG at quality 100. JPEG is lossy even at this setting.
 - The initial frame is loaded at full resolution before the viewer opens. Adjacent frames are prefetched for taps and swipes. The viewer never inflates a low-resolution thumbnail. Default gallery saves copy that JPEG byte for byte. Custom exports decode the original frame again to avoid another lossy conversion. They require continued access to the source video.
 - Preparing full-resolution files during extraction takes time. **All frames** can need substantial temporary storage, especially with 4K/60 clips. Use a shorter interval for large clips. The preflight estimate allows two thirds of a byte per source pixel plus 32 KiB per thumbnail. Actual sizes vary with content. The app still checks free space during extraction when warnings are disabled.
