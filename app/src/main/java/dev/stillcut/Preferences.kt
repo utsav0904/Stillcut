@@ -85,6 +85,7 @@ data class Preferences(
     val output: ExportOptions = ExportOptions(),
     val ai: AiOptions = AiOptions(),
     val warnLarge: Boolean = true,
+    val zoomEnabled: Boolean = true,
 ) {
     fun initialRange(clipMs: Long) = TimeRange(
         endMs = when {
@@ -117,6 +118,7 @@ data class Preferences(
         putBoolean("best", ai.highlightBest)
         putBoolean("details", ai.details)
         putBoolean("warn", warnLarge)
+        putBoolean("zoom", zoomEnabled)
     }
 }
 
@@ -143,5 +145,6 @@ fun SharedPreferences.preferences(): Preferences {
             getBoolean("similar", true), getBoolean("exposure", true), getBoolean("best", true),
             getBoolean("details", false)),
         warnLarge = getBoolean("warn", true),
+        zoomEnabled = getBoolean("zoom", true),
     )
 }
