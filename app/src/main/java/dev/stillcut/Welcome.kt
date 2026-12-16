@@ -1,6 +1,5 @@
 package dev.stillcut
 
-import android.os.Build
 import androidx.compose.animation.core.*
 import androidx.compose.foundation.*
 import androidx.compose.foundation.layout.*
@@ -8,7 +7,6 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
-import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -23,8 +21,7 @@ import androidx.compose.ui.unit.sp
 import kotlin.math.*
 
 @Composable
-fun Welcome(loading: Boolean, dynamic: Boolean, setColors: (Boolean) -> Unit, pick: () -> Unit) {
-    var about by rememberSaveable { mutableStateOf(false) }
+fun Welcome(loading: Boolean, settings: () -> Unit, pick: () -> Unit) {
     BoxWithConstraints(Modifier.fillMaxSize(), contentAlignment = Alignment.TopCenter) {
         val height = maxHeight
         val compact = height < 720.dp
@@ -40,7 +37,7 @@ fun Welcome(loading: Boolean, dynamic: Boolean, setColors: (Boolean) -> Unit, pi
                 Spacer(Modifier.width(10.dp))
                 Text("Stillcut", fontSize = 25.sp, fontWeight = FontWeight.ExtraBold, color = colors.onSurface,
                     letterSpacing = (-1).sp, modifier = Modifier.weight(1f))
-                RoundButton(R.drawable.ic_info, "About Stillcut") { about = true }
+                RoundButton(R.drawable.ic_settings, "Settings", enabled = !loading, action = settings)
             }
             Spacer(Modifier.weight(1f).heightIn(min = 22.dp))
             StackArt(Modifier.fillMaxWidth().height((height * .375f).coerceIn(216.dp, 352.dp)))
@@ -49,7 +46,9 @@ fun Welcome(loading: Boolean, dynamic: Boolean, setColors: (Boolean) -> Unit, pi
                 fontSize = if (this@BoxWithConstraints.maxWidth < 370.dp) 33.sp else 39.sp, letterSpacing = (-1.65).sp,
                 fontWeight = FontWeight.ExtraBold, lineHeight = 46.sp)
             Spacer(Modifier.height(12.dp))
-            Text("Turn a clip into photos and let on-device AI highlight the sharpest frames.",
+            Text(if (LocalPreferences.current.ai.enabled)
+                "Turn a clip into photos and let on-device AI highlight the sharpest frames."
+                else "Choose a moment in your video and save individual frames as photos.",
                 Modifier.widthIn(max = 320.dp), color = colors.onSurfaceVariant, textAlign = TextAlign.Center,
                 fontSize = 16.sp, lineHeight = 24.sp)
             Spacer(Modifier.weight(1.15f).heightIn(min = 30.dp))
@@ -63,14 +62,15 @@ fun Welcome(loading: Boolean, dynamic: Boolean, setColors: (Boolean) -> Unit, pi
             }
         }
     }
-    if (about) About(dynamic, setColors) { about = false }
 }
 
 @Composable
 private fun StackArt(modifier: Modifier) {
-    val entrance = remember { Animatable(0f) }
-    LaunchedEffect(Unit) {
-        entrance.animateTo(1f, spring(dampingRatio = .65f, stiffness = 130f))
+    val motion = LocalPreferences.current.motion
+    val entrance = remember { Animatable(if (motion == Motion.FULL) 0f else 1f) }
+    LaunchedEffect(motion) {
+        if (motion == Motion.FULL) entrance.animateTo(1f, spring(dampingRatio = .72f, stiffness = 140f))
+        else entrance.snapTo(1f)
     }
     BoxWithConstraints(modifier, contentAlignment = Alignment.Center) {
         val side = minOf(maxWidth * .69f, maxHeight * .84f)
@@ -122,36 +122,6 @@ private fun StackArt(modifier: Modifier) {
                 drawPath(edge, Lime)
             }
             Symbol(R.drawable.ic_auto_awesome, size = side * .15f, tint = Ink)
-        }
-    }
-}
-
-@OptIn(ExperimentalMaterial3Api::class)
-@Composable
-private fun About(dynamic: Boolean, setColors: (Boolean) -> Unit, close: () -> Unit) {
-    ModalBottomSheet(onDismissRequest = close, containerColor = colors.surface) {
-        Column(Modifier.fillMaxWidth().verticalScroll(rememberScrollState())
-            .padding(start = 26.dp, end = 26.dp, bottom = 30.dp), verticalArrangement = Arrangement.spacedBy(20.dp)) {
-            Heading("About Stillcut")
-            Text("Choose a video, then slide up to set a time range. Extract every frame or keep one per second. Scroll the time wheels or tap a time for precise entry.",
-                color = colors.onSurfaceVariant, lineHeight = 23.sp)
-            Row(verticalAlignment = Alignment.CenterVertically) {
-                Box(Modifier.size(44.dp).background(Lime, CircleShape), contentAlignment = Alignment.Center) {
-                    Symbol(R.drawable.ic_auto_awesome, tint = Ink)
-                }
-                Spacer(Modifier.width(14.dp))
-                Text("AI picks favor sharp, well-exposed frames and skip similar shots. A blurry clip may have no picks.",
-                    Modifier.weight(1f), color = colors.onSurface, lineHeight = 22.sp, fontSize = 15.sp)
-            }
-            Text("Processing happens on your phone. Only photos you save appear in Pictures/Stillcut.",
-                color = colors.onSurfaceVariant, lineHeight = 23.sp)
-            if (Build.VERSION.SDK_INT >= 31) {
-                HorizontalDivider()
-                Row(verticalAlignment = Alignment.CenterVertically) {
-                    Text("Use device colors", Modifier.weight(1f), fontWeight = FontWeight.Bold, color = colors.onSurface)
-                    Switch(checked = dynamic, onCheckedChange = setColors)
-                }
-            }
         }
     }
 }

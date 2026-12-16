@@ -38,6 +38,11 @@ fun RangeSheet(vm: Studio, clip: Clip, position: Long, preview: (Long) -> Unit,
     val range = vm.draft
     val selection = range.selection(clip.duration)
     val context = LocalContext.current
+    val prefs = vm.settings
+    val tick = rememberTick()
+    var warning by rememberSaveable { mutableStateOf(false) }
+    val estimated = selection?.estimatedBytes(clip)
+    val free = remember(clip) { context.cacheDir.usableSpace }
     var toast by remember { mutableStateOf<Toast?>(null) }
     val moving = remember { mutableStateMapOf<String, Boolean>() }
     val settling = moving.values.any { it }
@@ -52,7 +57,7 @@ fun RangeSheet(vm: Studio, clip: Clip, position: Long, preview: (Long) -> Unit,
     }
     fun finish(start: Boolean) {
         val draft = vm.draft
-        warn(draft.error(clip.duration))
+        warn(draft.editingError(clip.duration))
         val time = if (start) draft.startMs else (draft.selection(clip.duration)?.endMs ?: draft.endMs) - 1
         if (time in 0 until clip.duration) preview(time)
     }
@@ -69,7 +74,8 @@ fun RangeSheet(vm: Studio, clip: Clip, position: Long, preview: (Long) -> Unit,
                 Heading("Time range", Modifier.weight(1f))
                 TextButton(enabled = !settling, onClick = {
                     warn(null)
-                    vm.draft = TimeRange(mode = range.mode)
+                    vm.draft = prefs.initialRange(clip.duration)
+                    tick()
                     preview(0L)
                 }) { Text("Reset", fontWeight = FontWeight.Bold, fontFamily = Manrope) }
             }
@@ -97,9 +103,13 @@ fun RangeSheet(vm: Studio, clip: Clip, position: Long, preview: (Long) -> Unit,
             Row(Modifier.fillMaxWidth().background(colors.surfaceContainer, CircleShape).padding(horizontal = 4.dp)) {
                 Mode.entries.forEach { mode ->
                     val selected = range.mode == mode
-                    val bg by animateColorAsState(if (selected) colors.primaryContainer else Color.Transparent, label = "Mode")
+                    val bg by animateColorAsState(if (selected) colors.primaryContainer else Color.Transparent,
+                        animationSpec = androidx.compose.animation.core.tween(prefs.motion.duration(180)), label = "Mode")
                     Row(Modifier.weight(1f).clip(CircleShape)
-                        .selectable(selected, role = Role.RadioButton) { vm.draft = vm.draft.copy(mode = mode) }
+                        .selectable(selected, role = Role.RadioButton) {
+                            if (!selected) tick()
+                            vm.draft = vm.draft.copy(mode = mode)
+                        }
                         .padding(vertical = 4.dp).background(bg, CircleShape)
                         .heightIn(min = 40.dp), horizontalArrangement = Arrangement.Center,
                         verticalAlignment = Alignment.CenterVertically) {
@@ -108,27 +118,46 @@ fun RangeSheet(vm: Studio, clip: Clip, position: Long, preview: (Long) -> Unit,
                             Symbol(R.drawable.ic_check, size = 16.dp, tint = color)
                             Spacer(Modifier.width(6.dp))
                         }
-                        Text(if (mode == Mode.SECOND) "Every second" else "All frames",
+                        Text(when {
+                            mode == Mode.ALL -> "All frames"
+                            range.interval == 1 -> "Every second"
+                            else -> "Every ${range.interval}s"
+                        },
                             color = color, fontWeight = FontWeight.Bold, fontSize = 13.sp)
                     }
                 }
             }
+            val editingError = range.editingError(clip.duration)
             val hint = when {
-                selection == null -> range.error(clip.duration)!!
+                editingError != null -> editingError
+                selection == null -> "Selected duration · 0 seconds"
                 selection.endMs != range.endMs -> "Includes the clip’s end at ${clock(clip.duration, true)}."
-                range.mode == Mode.SECOND -> "Keep the sharpest frame in each second."
-                clip.fps > 0 -> {
-                    val estimate = (selection.length * clip.fps / 1000f).roundToInt().coerceAtLeast(1)
-                    "Keep every frame in this range (about $estimate)."
+                range.mode == Mode.SECOND -> {
+                    val pick = if (prefs.ai.enabled) "Sharpest" else "First"
+                    "$pick frame per interval · up to ${selection.groups}"
                 }
+                estimated != null -> "About ${selection.estimatedFrames(clip.fps)} frames · ~${fileSize(estimated)} temporary"
                 else -> "Keep every frame in this range."
             }
             Text(hint, Modifier.padding(top = 8.dp, bottom = 12.dp),
-                color = if (selection == null) colors.error else colors.onSurfaceVariant, fontSize = 14.sp)
+                color = if (editingError != null) colors.error else colors.onSurfaceVariant, fontSize = 14.sp)
             Action("Extract frames", R.drawable.ic_auto_awesome_motion, compact = true, enabled = !settling) {
                 val error = vm.draft.error(clip.duration)
-                if (error == null) extract() else warn(error)
+                when {
+                    error != null -> warn(error)
+                    prefs.warnLarge && needsStorageWarning(estimated, free) -> warning = true
+                    else -> extract()
+                }
             }
+        }
+    }
+    if (warning) {
+        val estimate = if (estimated == null) "This clip’s frame rate is unknown."
+            else "This range may need about ${fileSize(estimated)} of temporary space."
+        Confirm("Check available space", "$estimate You have ${fileSize(free)} free. Shorten the range or use interval mode to save space.",
+            "Extract anyway", { warning = false }) {
+            warning = false
+            extract()
         }
     }
     editingStart?.let { start ->

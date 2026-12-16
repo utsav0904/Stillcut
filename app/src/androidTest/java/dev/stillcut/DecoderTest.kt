@@ -49,6 +49,14 @@ class DecoderTest {
         assertEquals(1, picks.size)
     }
 
+    @Test fun intervalWithoutAiKeepsTheFirstFrameOfEachWindow() = runBlocking {
+        val clip = fixture("focus.mp4")
+        val range = Selection(0, 3000, Mode.SECOND, interval = 2)
+        val frames = app.extract(clip, range, scratch, AiOptions(enabled = false)) { _, _ -> }
+        assertEquals(listOf(0L, 2_000_000L), frames.map { it.timeUs })
+        assertTrue(frames.none { it.pick || it.best || it.clear })
+    }
+
     @Test fun rotationAndPerSecondFocus() = runBlocking {
         val video = fixture("rotated.mp4")
         val frames = app.extract(video, Selection(0, video.duration, Mode.SECOND), scratch) { _, _ -> }

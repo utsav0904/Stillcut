@@ -3,6 +3,7 @@ package dev.stillcut
 import android.view.TextureView
 import androidx.compose.animation.*
 import androidx.compose.animation.core.animateDpAsState
+import androidx.compose.animation.core.tween
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.foundation.*
 import androidx.compose.foundation.gestures.detectVerticalDragGestures
@@ -93,7 +94,7 @@ fun Editor(vm: Studio) {
         val extraBottom by animateDpAsState(
             if (showSheet && !short) (sheetContent + 48.dp - 224.dp)
                 .coerceIn(0.dp, (editorHeight - 390.dp).coerceAtLeast(0.dp))
-            else 0.dp, label = "Preview position"
+            else 0.dp, animationSpec = tween(vm.settings.motion.duration(260)), label = "Preview position"
         )
         Column(Modifier.widthIn(max = 780.dp).fillMaxSize(), horizontalAlignment = Alignment.CenterHorizontally) {
             Row(Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = if (short) 0.dp else 12.dp),
@@ -132,7 +133,7 @@ fun Editor(vm: Studio) {
                 RoundButton(R.drawable.ic_replay_5, "Back 5 seconds", Color.Transparent) { seek(head - 5000) }
                 FilledIconButton(onClick = ::toggle, enabled = !error,
                     modifier = Modifier.size(if (short) 46.dp else 66.dp)) {
-                    Crossfade(playing, label = "Playback") {
+                    Crossfade(playing, animationSpec = tween(vm.settings.motion.duration(170)), label = "Playback") {
                         Symbol(if (it) R.drawable.ic_pause else R.drawable.ic_play_arrow,
                             if (it) "Pause" else "Play", 33.dp)
                     }
@@ -158,7 +159,12 @@ fun Editor(vm: Studio) {
                     Spacer(Modifier.width(14.dp))
                     Column(Modifier.weight(1f)) {
                         Text("Choose time range", color = colors.onSurface, fontWeight = FontWeight.Bold, fontSize = 18.sp)
-                        Text(vm.draft.selection(video.duration)?.label ?: "Check time range", color = colors.onSurfaceVariant,
+                        val draft = vm.draft
+                        val label = if (draft.startMs == draft.endMs) {
+                            val time = clock(draft.startMs, draft.startMs % 1000 != 0L)
+                            "$time – $time"
+                        } else draft.selection(video.duration)?.label ?: "Check time range"
+                        Text(label, color = colors.onSurfaceVariant,
                             fontSize = 14.sp)
                     }
                 }

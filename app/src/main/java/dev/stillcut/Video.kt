@@ -10,7 +10,7 @@ import android.media.MediaExtractor
 import android.media.MediaFormat
 import android.media.MediaMetadataRetriever
 import android.net.Uri
-import android.os.Environment
+import android.os.Build
 import android.provider.MediaStore
 import android.provider.OpenableColumns
 import androidx.core.graphics.createBitmap
@@ -128,7 +128,7 @@ private class Analyzer(private val model: FocusModel) {
     private val row = ByteArray(40)
     private val scores = FloatArray(16)
 
-    fun analyze(image: Image, time: Long): Frame {
+    fun analyze(image: Image, time: Long, rules: AiOptions): Frame {
         val crop = image.cropRect
         val plane = image.planes[0]
         val y = plane.buffer.duplicate()
@@ -164,7 +164,7 @@ private class Analyzer(private val model: FocusModel) {
             }
         }
         val exposure = ((1 - abs(brightness / 72f - 125) / 140) * (1 - clipped / 72f)).coerceIn(0f, 1f)
-        return Frame(time, confidence, exposure, signature)
+        return Frame(time, confidence, exposure, signature, rules = rules)
     }
 }
 
@@ -185,8 +185,8 @@ private fun Bitmap.writeJpeg(target: File, quality: Int) {
 
 /** Keep the full JPEG next to each grid thumbnail. The codec is never reopened on a normal tap. */
 suspend fun Context.extract(clip: Clip, range: Selection, dir: File,
-                            progress: (Float, Int) -> Unit): List<Frame> {
-    val analyzer = Analyzer(FocusModel(assets.open("focus.bin").use { it.readBytes() }))
+                            rules: AiOptions = AiOptions(), progress: (Float, Int) -> Unit): List<Frame> {
+    val analyzer = if (rules.enabled) Analyzer(FocusModel(assets.open("focus.bin").use { it.readBytes() })) else null
     val frames = ArrayList<Frame>()
     var seen = 0
     var best: Frame? = null
@@ -216,7 +216,7 @@ suspend fun Context.extract(clip: Clip, range: Selection, dir: File,
     }
     try {
         decode(clip, range.startMs * 1000, range.endMs * 1000) { image, us ->
-            val frame = analyzer.analyze(image, us)
+            val frame = analyzer?.analyze(image, us, rules) ?: Frame(us, 0f, 0f, 0L, rules = rules)
             if (range.mode == Mode.ALL) {
                 render(image)
                 store(frame)
@@ -239,12 +239,16 @@ suspend fun Context.extract(clip: Clip, range: Selection, dir: File,
         best?.let { store(it) }
     } finally { buffer?.recycle() }
     if (frames.isEmpty()) throw IOException("No frames in range")
-    return markFrames(frames, range)
+    return if (rules.enabled) markFrames(frames, range) else frames
 }
 
 /** Only re-read the source if Android evicted the cached file. Never upscale a thumbnail. */
 suspend fun Context.readFrame(clip: Clip, dir: File, timeUs: Long): Bitmap {
     android.graphics.BitmapFactory.decodeFile(dir.full(timeUs).absolutePath)?.let { return it }
+    return decodeOriginal(clip, timeUs)
+}
+
+private suspend fun Context.decodeOriginal(clip: Clip, timeUs: Long): Bitmap {
     var result: Bitmap? = null
     decode(clip, timeUs, timeUs + 1) { image, _ ->
         result = allocateFrame(image, clip).also { Pixels.render(image, clip, it) }
@@ -252,11 +256,30 @@ suspend fun Context.readFrame(clip: Clip, dir: File, timeUs: Long): Bitmap {
     return result ?: throw IOException("Frame unavailable")
 }
 
-suspend fun Context.export(clip: Clip, dir: File, us: Long) {
+@Suppress("DEPRECATION")
+internal fun Bitmap.writePhoto(options: ExportOptions, stream: java.io.OutputStream) {
+    val (w, h) = options.resolution.fit(width, height)
+    val image = if (w == width && h == height) this else Bitmap.createScaledBitmap(this, w, h, true)
+    try {
+        val encoder = when (options.format) {
+            PhotoFormat.JPEG -> Bitmap.CompressFormat.JPEG
+            PhotoFormat.PNG -> Bitmap.CompressFormat.PNG
+            PhotoFormat.WEBP -> if (Build.VERSION.SDK_INT >= 30) Bitmap.CompressFormat.WEBP_LOSSLESS
+                else Bitmap.CompressFormat.WEBP
+        }
+        val quality = if (options.format == PhotoFormat.JPEG) options.quality else 100
+        if (!image.compress(encoder, quality, stream)) throw IOException("Write failed")
+    } finally {
+        if (image !== this) image.recycle()
+    }
+}
+
+suspend fun Context.export(clip: Clip, dir: File, us: Long, options: ExportOptions) {
+    require(validName(options.folder) && validName(options.prefix))
     val values = ContentValues().apply {
-        put(MediaStore.Images.Media.DISPLAY_NAME, "Stillcut_${System.currentTimeMillis()}_${us}.jpg")
-        put(MediaStore.Images.Media.MIME_TYPE, "image/jpeg")
-        put(MediaStore.Images.Media.RELATIVE_PATH, "${Environment.DIRECTORY_PICTURES}/Stillcut")
+        put(MediaStore.Images.Media.DISPLAY_NAME, options.fileName(System.currentTimeMillis(), us))
+        put(MediaStore.Images.Media.MIME_TYPE, options.format.mime)
+        put(MediaStore.Images.Media.RELATIVE_PATH, options.path)
         put(MediaStore.Images.Media.IS_PENDING, 1)
     }
     val uri = contentResolver.insert(MediaStore.Images.Media.EXTERNAL_CONTENT_URI, values)
@@ -265,12 +288,13 @@ suspend fun Context.export(clip: Clip, dir: File, us: Long) {
         val stream = contentResolver.openOutputStream(uri) ?: throw IOException("No output")
         stream.use { output ->
             val file = dir.full(us)
-            if (file.isFile && file.length() > 0) {
+            if (options.canCopyOriginal && file.isFile && file.length() > 0) {
                 file.inputStream().use { it.copyTo(output, 65536) }
             } else {
-                val bitmap = readFrame(clip, dir, us)
+                // Encode custom exports directly from the decoded pixels to avoid JPEG generation loss.
+                val bitmap = decodeOriginal(clip, us)
                 try {
-                    if (!bitmap.compress(Bitmap.CompressFormat.JPEG, 100, output)) throw IOException("Write failed")
+                    bitmap.writePhoto(options, output)
                 } finally { bitmap.recycle() }
             }
         }

@@ -2,6 +2,7 @@ package dev.stillcut
 
 import android.graphics.BitmapFactory
 import androidx.compose.animation.*
+import androidx.compose.animation.core.tween
 import androidx.compose.foundation.*
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyRow
@@ -32,6 +33,9 @@ import java.io.File
 @Composable
 fun Results(vm: Studio) {
     val displayed = vm.visible
+    val motion = vm.settings.motion
+    val tick = rememberTick()
+    val ai = vm.settings.ai
     val picks = remember(vm.frames) { vm.frames.count { it.pick } }
     val grid = rememberLazyGridState()
     var detail by rememberSaveable { mutableStateOf(false) }
@@ -52,21 +56,23 @@ fun Results(vm: Studio) {
                 Text(vm.range.label,
                     fontSize = 13.sp, color = colors.onSurfaceVariant)
             }
-            RoundButton(R.drawable.ic_info, "How AI picks work") { detail = true }
+            if (ai.enabled) RoundButton(R.drawable.ic_info, "How AI picks work") { detail = true }
         }
         Row(Modifier.fillMaxWidth().horizontalScroll(rememberScrollState())
             .padding(start = 16.dp, end = 16.dp, bottom = 16.dp),
             horizontalArrangement = Arrangement.spacedBy(8.dp)) {
             for (f in Filter.entries) {
+                if (f == Filter.PICKS && !ai.enabled) continue
                 val selected = vm.filter == f
                 val label = when (f) {
                     Filter.ALL -> "All  ${vm.frames.size}"
                     Filter.PICKS -> "AI picks  $picks"
                     Filter.SAVED -> "Saved  ${vm.frames.count { vm.saved[it.timeUs] == true }}"
                 }
-                val bg by animateColorAsState(if (selected) colors.primary else colors.surfaceContainer, label = "Filter")
+                val bg by animateColorAsState(if (selected) colors.primary else colors.surfaceContainer,
+                    animationSpec = tween(motion.duration(180)), label = "Filter")
                 val fg = if (selected) colors.onPrimary else colors.onSurfaceVariant
-                Row(Modifier.clip(CircleShape).background(bg).clickable { vm.filter = f; vm.selected = 0 }
+                Row(Modifier.clip(CircleShape).background(bg).clickable { if (!selected) tick(); vm.filter = f; vm.selected = 0 }
                     .padding(horizontal = 16.dp).heightIn(min = 44.dp), verticalAlignment = Alignment.CenterVertically) {
                     if (f == Filter.PICKS) {
                         Symbol(R.drawable.ic_auto_awesome, size = 17.dp, tint = fg)
@@ -79,13 +85,13 @@ fun Results(vm: Studio) {
         if (displayed.isEmpty()) {
             Column(Modifier.fillMaxSize().padding(32.dp), verticalArrangement = Arrangement.Center,
                 horizontalAlignment = Alignment.CenterHorizontally) {
-                val ai = vm.filter == Filter.PICKS
-                Symbol(if (ai) R.drawable.ic_auto_awesome else R.drawable.ic_photo_library,
+                val emptyPicks = vm.filter == Filter.PICKS
+                Symbol(if (emptyPicks) R.drawable.ic_auto_awesome else R.drawable.ic_photo_library,
                     size = 44.dp, tint = colors.primary)
                 Spacer(Modifier.height(15.dp))
-                Heading(if (ai) "No clear picks" else "No saved frames")
+                Heading(if (emptyPicks) "No clear picks" else "No saved frames")
                 Spacer(Modifier.height(8.dp))
-                Text(if (ai) "None of these frames passed the sharpness and exposure checks."
+                Text(if (emptyPicks) "None of these frames passed the sharpness and exposure checks."
                     else "Open a frame and tap Save to gallery to keep it.",
                     color = colors.onSurfaceVariant, textAlign = TextAlign.Center, lineHeight = 23.sp)
                 TextButton(onClick = { vm.filter = Filter.ALL }) { Text("View all frames") }
@@ -95,7 +101,7 @@ fun Results(vm: Studio) {
                 contentPadding = PaddingValues(start = 12.dp, end = 12.dp, bottom = 20.dp),
                 horizontalArrangement = Arrangement.spacedBy(6.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
                 itemsIndexed(displayed, key = { _, frame -> frame.timeUs }) { index, frame ->
-                    Box(Modifier.animateItem().aspectRatio(.94f).clip(RoundedCornerShape(16.dp))
+                    Box((if (motion == Motion.FULL) Modifier.animateItem() else Modifier).aspectRatio(.94f).clip(RoundedCornerShape(16.dp))
                         .background(colors.surfaceContainer).clickable { vm.view(index) }) {
                         Thumbnail(vm.dir, frame, Modifier.fillMaxSize())
                         if (vm.opening == frame.timeUs) {
@@ -123,8 +129,14 @@ fun Results(vm: Studio) {
         }
     }
     if (detail) AlertDialog(onDismissRequest = { detail = false }, title = { Heading("AI picks") },
-        text = { Text("An on-device model checks image detail for blur. The sparkle marks sharp, well-exposed frames, with up to one pick per second. Similar nearby shots are skipped. Best marks the highest-scoring pick.\n\nTap a frame to see it in full. Swipe or tap either edge to move between frames.",
-            fontFamily = Manrope, lineHeight = 22.sp) },
+        text = { Text(buildString {
+            append("The on-device model looks for sharp detail")
+            append(if (ai.exposure) " and good exposure. " else ". ")
+            append("A sparkle marks a recommended frame. ")
+            if (ai.skipSimilar) append("Similar nearby shots are skipped. ")
+            if (ai.highlightBest) append("Best marks the highest-scoring pick. ")
+            append("\n\nTap a frame to see it in full. Swipe or tap either edge to move between frames.")
+        }, fontFamily = Manrope, lineHeight = 22.sp) },
         confirmButton = { TextButton(onClick = { detail = false }) { Text("Got it") } })
 }
 
@@ -139,6 +151,8 @@ private fun Thumbnail(dir: File, frame: Frame, modifier: Modifier, scale: Conten
 @Composable
 fun Viewer(vm: Studio) {
     val frames = vm.visible
+    val motion = vm.settings.motion
+    val tick = rememberTick()
     val clip = vm.clip ?: return
     if (frames.isEmpty()) return
     val pager = rememberPagerState(vm.selected.coerceIn(frames.indices)) { frames.size }
@@ -149,7 +163,9 @@ fun Viewer(vm: Studio) {
     val strip = rememberLazyListState()
     val saved = vm.saved[frame.timeUs] == true
     fun go(i: Int) {
-        if (i in frames.indices) scope.launch { pager.animateScrollToPage(i) }
+        if (i in frames.indices) scope.launch {
+            if (motion == Motion.FULL) pager.animateScrollToPage(i) else pager.scrollToPage(i)
+        }
     }
     LaunchedEffect(index) { vm.selected = index }
     LaunchedEffect(pager.settledPage) {
@@ -209,7 +225,8 @@ fun Viewer(vm: Studio) {
                 }
             }
             if (!short) {
-                Crossfade(frame.best to (frame.pick to frame.clear), label = "Pick label") { (best, detail) ->
+                if (frame.rules.enabled) Crossfade(frame.best to (frame.pick to frame.clear),
+                    animationSpec = tween(motion.duration(180)), label = "Pick label") { (best, detail) ->
                     val (pick, clear) = detail
                     val label = when {
                         best -> "Best frame"
@@ -227,9 +244,17 @@ fun Viewer(vm: Studio) {
                         Text(label, color = if (pick) Ink else Color.White, fontWeight = FontWeight.Bold, fontSize = 13.sp)
                     }
                 }
+                if (frame.rules.enabled && frame.rules.details) {
+                    val focus = if (frame.focus >= frame.rules.sensitivity.threshold) "Sharp" else "Soft"
+                    val exposure = if (frame.exposure >= .35f) "Balanced" else "Low detail"
+                    Text("Focus · $focus     Exposure · $exposure", color = Color.White.copy(.8f),
+                        fontSize = 13.sp, modifier = Modifier.padding(bottom = 12.dp))
+                }
                 BoxWithConstraints(Modifier.fillMaxWidth()) {
                     val pad = (maxWidth - 51.dp) / 2
-                    LaunchedEffect(index) { strip.animateScrollToItem(index) }
+                    LaunchedEffect(index) {
+                        if (motion == Motion.FULL) strip.animateScrollToItem(index) else strip.scrollToItem(index)
+                    }
                     LazyRow(state = strip, contentPadding = PaddingValues(horizontal = pad),
                         horizontalArrangement = Arrangement.spacedBy(5.dp)) {
                         itemsIndexed(frames, key = { _, f -> f.timeUs }) { n, f ->
@@ -249,13 +274,15 @@ fun Viewer(vm: Studio) {
                 vertical = if (short) 2.dp else 20.dp), verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(12.dp)) {
                 val saving = vm.saving == frame.timeUs
-                Button(onClick = { vm.save(frame) }, enabled = !saved && vm.saving == null,
+                Button(onClick = { tick(); vm.save(frame) }, enabled = !saved && vm.saving == null,
                     modifier = Modifier.weight(1f).heightIn(min = if (short) 46.dp else 56.dp),
                     contentPadding = PaddingValues(6.dp),
-                    colors = ButtonDefaults.buttonColors(containerColor = Color(0xFFD0C3FF), contentColor = Ink,
+                    colors = ButtonDefaults.buttonColors(containerColor = colors.primary, contentColor = colors.onPrimary,
                         disabledContainerColor = Color.White.copy(.14f), disabledContentColor = Color.White)) {
                     if (saving) CircularProgressIndicator(Modifier.size(20.dp), color = Color.White, strokeWidth = 2.dp)
-                    else Symbol(if (saved) R.drawable.ic_check else R.drawable.ic_download, size = 22.dp)
+                    else Crossfade(saved, animationSpec = tween(motion.duration(170)), label = "Saved state") {
+                        Symbol(if (it) R.drawable.ic_check else R.drawable.ic_download, size = 22.dp)
+                    }
                     Spacer(Modifier.width(8.dp))
                     Text(when { saved -> "Saved"; saving -> "Saving…"; else -> "Save to gallery" },
                         fontFamily = Manrope, fontWeight = FontWeight.Bold, fontSize = 16.sp)
