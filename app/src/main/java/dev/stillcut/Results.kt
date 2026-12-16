@@ -1,6 +1,7 @@
 package dev.stillcut
 
 import androidx.compose.animation.*
+import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.*
 import androidx.compose.foundation.gestures.snapping.rememberSnapFlingBehavior
@@ -22,6 +23,7 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.asImageBitmap
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.input.nestedscroll.NestedScrollConnection
 import androidx.compose.ui.input.nestedscroll.NestedScrollSource
 import androidx.compose.ui.input.nestedscroll.nestedScroll
@@ -216,12 +218,17 @@ fun Viewer(vm: Studio) {
     val enlarged by remember(zoom) { derivedStateOf { zoom.value.scale > 1f } }
     val strip = rememberLazyListState(initialFirstVisibleItemIndex = index)
     var scrubbing by remember { mutableStateOf(false) }
+    val latestTick by rememberUpdatedState(tick)
+    val lastScrubbedFrame = remember(pager) { mutableIntStateOf(index) }
     // Let the filmstrip drive until its fling has snapped. Scrolling it to follow
     // a pager swipe or thumbnail tap must never feed back into the pager.
-    val scrubInput = remember {
+    val scrubInput = remember(pager) {
         object : NestedScrollConnection {
             override fun onPreScroll(available: Offset, source: NestedScrollSource): Offset {
-                if (source == NestedScrollSource.UserInput && available.x != 0f) scrubbing = true
+                if (source == NestedScrollSource.UserInput && available.x != 0f && !scrubbing) {
+                    lastScrubbedFrame.intValue = pager.currentPage
+                    scrubbing = true
+                }
                 return Offset.Zero
             }
         }
@@ -237,8 +244,11 @@ fun Viewer(vm: Studio) {
         }.collectLatest { position ->
             if (position != null) {
                 val (target, moving) = position
-                if (target != null && target in 0 until pager.pageCount && target != pager.currentPage) {
+                if (target != null && target in 0 until pager.pageCount &&
+                    target != lastScrubbedFrame.intValue) {
+                    lastScrubbedFrame.intValue = target
                     pager.requestScrollToPage(target)
+                    latestTick()
                 }
                 if (!moving) {
                     // A drag can briefly report idle before the snap fling starts.
@@ -362,9 +372,20 @@ fun Viewer(vm: Studio) {
                         horizontalArrangement = Arrangement.spacedBy(5.dp)) {
                         itemsIndexed(frames, key = { _, f -> f.timeUs }) { n, f ->
                             val shape = RoundedCornerShape(11.dp)
-                            Box(Modifier.size(51.dp, 60.dp).clip(shape)
-                                .then(if (n == index) Modifier.border(2.dp, Lime, shape).padding(4.dp) else Modifier)
-                                .clip(RoundedCornerShape(8.dp)).clickable { go(n) }) {
+                            val selected = n == index
+                            val scale by animateFloatAsState(
+                                targetValue = if (selected) 1f else .86f,
+                                animationSpec = tween(motion.duration(140)),
+                                label = "Filmstrip thumbnail scale"
+                            )
+                            // Keep each slot the same size so highlighting never shifts the snap point.
+                            Box(Modifier.size(51.dp, 60.dp).clickable { go(n) }
+                                .graphicsLayer {
+                                    scaleX = scale
+                                    scaleY = scale
+                                }
+                                .clip(shape)
+                                .then(if (selected) Modifier.border(2.dp, Lime, shape) else Modifier)) {
                                 Thumbnail(session, f, Modifier.fillMaxSize())
                                 if (f.pick) Box(Modifier.align(Alignment.BottomCenter).padding(4.dp)
                                     .size(6.dp).background(Lime, CircleShape))

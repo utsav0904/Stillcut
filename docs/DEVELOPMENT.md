@@ -9,7 +9,7 @@ Stillcut extracts photos from video on Android 10 or newer. It uses Kotlin, Jetp
 3. By default, new clips and **Reset** start at **00:00–00:01**. The minute and second wheels loop between 00 and 59 independently. Clips of an hour or longer also show hours. Drag the filmstrip handles for fine adjustment. Tap either time heading to enter seconds with millisecond precision or use the paused playhead. A warning appears if the times match, are reversed or fall outside the clip.
 4. **All frames** is the default. It keeps every decoded frame at the source resolution. One full second of constant-rate 3840 × 2160 footage produces 30 UHD images at 30 fps or 60 at 60 fps. Counts for variable-rate clips follow actual timestamps. **Every second** keeps one candidate per second. Both modes include the start and exclude the effective end.
 5. Tap **Extract frames**. Browse the grid or select **AI picks**. A green sparkle marks a recommendation. **Best** identifies the highest-scoring recommendation. The viewer also labels other clear frames. If nothing meets both focus and exposure thresholds, the grid has no recommendations.
-6. Open a frame. Tap its left or right edge, swipe, or tap a thumbnail to navigate. Slide the filmstrip to preview the frame nearest the center. The strip snaps into place when it stops. **Save to gallery** defaults to a full-resolution JPEG in Pictures/Stillcut. The **Saved** filter covers the current clip and session.
+6. Open a frame. Tap its left or right edge, swipe, or tap a thumbnail to navigate. Slide the filmstrip to preview the frame nearest the center. The centered thumbnail appears slightly larger. With haptics enabled, the strip ticks as the center moves to another frame and snaps into place when scrolling stops. **Save to gallery** defaults to a full-resolution JPEG in Pictures/Stillcut. The **Saved** filter covers the current clip and session.
 
 When the end is set to the last whole second, Stillcut includes any remaining fraction. For a 5.5-second clip, **00:04–00:05** covers the last 1.5 seconds. **Every second** chooses one frame from that entire final interval. For clips shorter than a second, the default range covers the whole clip.
 
@@ -37,9 +37,11 @@ Open the project root in Android Studio, or set ANDROID_HOME to an SDK with plat
 
 The installable APK is at `app/build/outputs/apk/local/app-local.apk`. This variant has code and resource shrinking enabled and uses the local Android debug signing key. Configure a separate signing key for store distribution. The release build type is unsigned.
 
+For an interactive local release, run `./scripts/release.sh`. Each step accepts **Enter** to proceed or **n** to skip. The script reads the current version from Gradle, copies the APK to `~/Downloads/Stillcut` by default, and prints GitHub commands for manual use. Set `STILLCUT_RELEASE_DIR` to use a different output directory.
+
 ### Versioning
 
-The current version is `0.0.6` with Android version code `8`. For the next improvement set `versionName` to `0.0.7` and `versionCode` to `9` in `app/build.gradle.kts`. Continue incrementing the patch number and the internal code for each subsequent update. Rebuilding the same version for testing does not change either number. Use the same signing key for compatible updates.
+The current version is `0.0.7` with Android version code `9`. For the next improvement set `versionName` to `0.0.8` and `versionCode` to `10` in `app/build.gradle.kts`. Continue incrementing the patch number and the internal code for each subsequent update. Rebuilding the same version for testing does not change either number. Use the same signing key for compatible updates.
 
 The decoder tests cover rotation, exact time ranges and all 90 source-sized JPEGs from two one-second 4K videos at 30 and 60 fps. The tests also check full-size opening without access to the source or a thumbnail. They use short generated test patterns in `app/src/androidTest/assets`. Recreate them with FFmpeg using `app/src/androidTest/make-fixtures.sh`. They never ship in the APK.
 
