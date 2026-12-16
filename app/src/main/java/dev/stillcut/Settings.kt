@@ -190,6 +190,9 @@ private fun Appearance(p: Preferences, update: (Preferences) -> Unit) {
         }
     }
     Group("Interaction") {
+        Toggle("Enable zoom", p.zoomEnabled, "Pinch to zoom or double-tap for 2×. Turn off for instant edge taps.") {
+            update(p.copy(zoomEnabled = it))
+        }
         Toggle("Haptic feedback", p.haptics, "Feel time wheel ticks and selection changes.") { update(p.copy(haptics = it)) }
         Choices("App animations", p.motion, Motion.entries, { it.title }) { update(p.copy(motion = it)) }
     }

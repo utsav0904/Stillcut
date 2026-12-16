@@ -17,7 +17,7 @@ When the end is set to the last whole second, Stillcut includes any remaining fr
 
 The gear on the home screen opens Settings. Preferences are local and survive restarts. **Reset settings** restores the defaults without touching media.
 
-- **Appearance** follows the system or uses light, dark or AMOLED black. Android 12 and newer can use device colors. Turn them off to choose a custom accent. Haptics respect the device setting. Reduced and Off adjust Stillcut’s transitions. Android and Material components keep their own feedback.
+- **Appearance** follows the system or uses light, dark or AMOLED black. Android 12 and newer can use device colors. Turn them off to choose a custom accent. **Enable zoom** is on by default. Pinch between 1× and 8× or double-tap to zoom to 2× around a detail. Drag to pan. Double-tap again to fit the frame and resume edge taps and swipes. The filmstrip switches frames at any zoom and resets magnification. Turn off zoom to restore immediate edge taps. Zoom only affects the viewer. Haptics respect the device setting. Reduced and Off adjust Stillcut’s transitions. Android and Material components keep their own feedback.
 - **Extraction** sets the initial mode and range for new clips and Reset. The sampling interval can be 1–60 seconds. The last partial second is merged into the last selected interval. You can also control screen wake and large extraction warnings.
 - **Save photos** offers JPEG quality 80–100, PNG or WebP. Optional size limits fit the frame inside a 4K, 1080p or 720p box while preserving orientation and aspect ratio. Small frames are never enlarged. Folder names refer to a single subfolder of Pictures. A filename prefix is followed by the save time and video timestamp.
 - **AI picks** controls sensitivity, exposure weighting, similar-frame suppression, the Best badge and optional viewer details. With AI off, no model is loaded and interval mode keeps the first decoded frame per interval.
@@ -39,7 +39,7 @@ The installable APK is at `app/build/outputs/apk/local/app-local.apk`. This vari
 
 ### Versioning
 
-The current version is `0.0.4` with Android version code `6`. For the next improvement set `versionName` to `0.0.5` and `versionCode` to `7` in `app/build.gradle.kts`. Continue incrementing the patch number and the internal code for each subsequent update. Rebuilding the same version for testing does not change either number. Use the same signing key for compatible updates.
+The current version is `0.0.5` with Android version code `7`. For the next improvement set `versionName` to `0.0.6` and `versionCode` to `8` in `app/build.gradle.kts`. Continue incrementing the patch number and the internal code for each subsequent update. Rebuilding the same version for testing does not change either number. Use the same signing key for compatible updates.
 
 The decoder tests cover rotation, exact time ranges and all 90 source-sized JPEGs from two one-second 4K videos at 30 and 60 fps. The tests also check full-size opening without access to the source or a thumbnail. They use short generated test patterns in `app/src/androidTest/assets`. Recreate them with FFmpeg using `app/src/androidTest/make-fixtures.sh`. They never ship in the APK.
 

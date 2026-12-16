@@ -39,7 +39,7 @@ private enum class Notice(val title: String, val asset: String? = null, val body
 
 All frames keeps each decoded frame. Interval mode keeps the strongest candidate in each interval, or the first frame if AI picks are off.
 
-A sparkle marks a recommendation. Open a frame and swipe or tap either edge to browse. Save photos before leaving the grid."""),
+A sparkle marks a recommendation. Open a frame and swipe or tap either edge to browse. Pinch or double-tap to zoom, then drag to inspect details. Double-tap again to fit the frame. Save photos before leaving the grid."""),
     AI("How AI picks work", body = """A small model on your device checks 25 areas of each frame, including the center. It also checks a second scale when needed on larger frames. It compares focus and, if enabled, exposure. It can skip similar shots and mark the strongest pick.
 
 A clip may have no picks. Texture, noise and low light can affect results. The model does not recognize people or know which moments matter to you."""),

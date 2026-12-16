@@ -205,6 +205,9 @@ fun Viewer(vm: Studio) {
     val scope = rememberCoroutineScope()
     val index = pager.currentPage.coerceIn(frames.indices)
     val frame = frames[index]
+    val zoomEnabled = vm.settings.zoomEnabled
+    val zoom = remember(frame.timeUs, zoomEnabled) { mutableStateOf(FrameZoom()) }
+    val enlarged by remember(zoom) { derivedStateOf { zoom.value.scale > 1f } }
     val strip = rememberLazyListState()
     val saved = vm.saved[frame.timeUs] == true
     fun go(i: Int) {
@@ -235,7 +238,7 @@ fun Viewer(vm: Studio) {
                 }
             }
             Box(Modifier.fillMaxWidth().weight(1f), contentAlignment = Alignment.Center) {
-                HorizontalPager(state = pager, beyondViewportPageCount = 1, modifier = Modifier.fillMaxSize(), key = { frames[it].timeUs }) { page ->
+                HorizontalPager(state = pager, userScrollEnabled = !enlarged, beyondViewportPageCount = 1, modifier = Modifier.fillMaxSize(), key = { frames[it].timeUs }) { page ->
                     val item = frames[page]
                     var failed by remember(item.timeUs) { mutableStateOf(false) }
                     val image by produceState(vm.preparedFrame(item.timeUs), session, item.timeUs) {
@@ -252,13 +255,15 @@ fun Viewer(vm: Studio) {
                     }
                     Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
                         val full = image
-                        if (full != null) {
+                        if (full != null && zoomEnabled && page == index) {
+                            ZoomableFrame(full, page, frames.size, zoom, ::go)
+                        } else if (full != null) {
                             Image(full.asImageBitmap(), "Frame ${page+1}", Modifier.fillMaxSize(),
                                 contentScale = ContentScale.Fit, filterQuality = androidx.compose.ui.graphics.FilterQuality.High)
                         } else if (failed) {
                             Text("Couldn’t open frame", color = Color.White)
                         } else CircularProgressIndicator(Modifier.size(26.dp), color = Color.White, strokeWidth = 2.dp)
-                        Row(Modifier.fillMaxSize()) {
+                        if (!zoomEnabled || full == null) Row(Modifier.fillMaxSize()) {
                             Box(Modifier.fillMaxHeight().weight(.25f).clickable(enabled = page > 0,
                                 onClickLabel = "Previous frame") { go(page - 1) })
                             Spacer(Modifier.weight(.5f))
