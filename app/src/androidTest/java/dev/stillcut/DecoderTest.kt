@@ -247,6 +247,9 @@ class DecoderTest {
                 peak = maxOf(peak, android.os.Debug.getNativeHeapAllocatedSize())
             }
             val grid = System.nanoTime()
+            assertEquals(30, photos.size)
+            assertEquals(photos.size, photos.distinctBy { it.timeUs }.size)
+            assertEquals(photos.size, session.count)
             for (frame in photos) session.thumbnails.load(session, frame.timeUs)
             val viewer = System.nanoTime()
             photos.take(5).forEach { session.readFrame(it.timeUs).recycle() }
