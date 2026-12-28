@@ -107,6 +107,24 @@ suspend fun Context.timeline(clip: Clip): List<Bitmap> = MediaMetadataRetriever(
 /** Seek once, then consume presentation timestamps. Do not assume constant FPS or keyframe spacing. */
 private suspend fun Context.decode(clip: Clip, startUs: Long, endUs: Long,
                                    visit: suspend (Image, Long, Clip) -> Unit) {
+    // A failed input transfer can leave the codec unusable. Reopen once, after
+    // releasing both resources, and skip frames already delivered to the caller.
+    var resumeUs = startUs
+    try {
+        decodeOnce(clip, startUs, endUs) { image, time, color ->
+            visit(image, time, color)
+            resumeUs = maxOf(resumeUs, time + 1)
+        }
+    } catch (failure: MediaCodec.CodecException) {
+        currentCoroutineContext().ensureActive()
+        if (resumeUs >= endUs) throw failure
+        android.util.Log.w("Stillcut", "Restarting decoder at $resumeUs us", failure)
+        decodeOnce(clip, resumeUs, endUs, visit)
+    }
+}
+
+private suspend fun Context.decodeOnce(clip: Clip, startUs: Long, endUs: Long,
+                                       visit: suspend (Image, Long, Clip) -> Unit) {
     val context = currentCoroutineContext()
     videoTrack(clip.uri) { source, format ->
         source.seekTo(startUs, MediaExtractor.SEEK_TO_PREVIOUS_SYNC)
