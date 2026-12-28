@@ -21,10 +21,10 @@ android {
         applicationId = "dev.stillcut"
         minSdk = 29
         targetSdk = 36
-        // Bump both on each release, including patches (next 0.0.8 / code 10).
+        // Bump both on each release, including patches (next 0.0.9 / code 11).
         // Codes 1 and 2 belong to earlier local builds.
-        versionCode = 9
-        versionName = "0.0.7"
+        versionCode = 10
+        versionName = "0.0.8"
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
     }
     buildFeatures {
@@ -37,6 +37,10 @@ android {
         targetCompatibility = JavaVersion.VERSION_17
     }
     buildTypes {
+        debug {
+            applicationIdSuffix = ".debug"
+            versionNameSuffix = "-debug"
+        }
         release {
             isMinifyEnabled = true
             isShrinkResources = true
@@ -64,6 +68,8 @@ dependencies {
     implementation("androidx.compose.ui:ui-graphics")
     implementation("androidx.media3:media3-exoplayer:1.7.1")
     testImplementation("junit:junit:4.13.2")
+    androidTestImplementation(platform("androidx.compose:compose-bom:2025.06.01"))
+    androidTestImplementation("androidx.compose.ui:ui-test-junit4")
     androidTestImplementation("androidx.test.ext:junit:1.2.1")
     androidTestImplementation("androidx.test:runner:1.6.2")
 }

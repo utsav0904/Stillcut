@@ -41,14 +41,27 @@ enum class Resolution(val title: String, val longEdge: Int, val shortEdge: Int) 
     }
 }
 
+enum class Naming(val title: String) { DEFAULT("Prefix and date"), SOURCE("Video and timestamp"), NUMBER("Prefix and frame number") }
+
 data class ExportOptions(
     val format: PhotoFormat = PhotoFormat.JPEG,
     val quality: Int = 100,
     val resolution: Resolution = Resolution.ORIGINAL,
     val folder: String = "Stillcut",
     val prefix: String = "Stillcut",
+    val naming: Naming = Naming.DEFAULT,
+    val tree: String? = null,
+    val confirm: Boolean = false,
 ) {
-    val path get() = "Pictures/$folder"
+    val path get() = if (tree == null) "Pictures/$folder" else "selected folder"
+    fun nameFor(source: String, us: Long, number: Int, now: Long): String {
+        val stem = source.substringBeforeLast('.').filter { it.isLetterOrDigit() || it in " _-" }.trim().take(40).ifEmpty { prefix }
+        return when (naming) {
+            Naming.DEFAULT -> fileName(now, us)
+            Naming.SOURCE -> "${stem}_${us}us.${format.extension}"
+            Naming.NUMBER -> "${prefix}_${number.toString().padStart(5, '0')}_$now.${format.extension}"
+        }
+    }
     fun fileName(now: Long, us: Long) = "${prefix}_${now}_${us}.${format.extension}"
     val canCopyOriginal get() = format == PhotoFormat.JPEG && quality == 100 && resolution == Resolution.ORIGINAL
 }
@@ -68,6 +81,8 @@ data class AiOptions(
     val exposure: Boolean = true,
     val highlightBest: Boolean = true,
     val details: Boolean = false,
+    val center: Boolean = false,
+    val scenes: Boolean = false,
 )
 
 val rangePresets = listOf(1, 3, 5, 10, 0)
@@ -86,6 +101,11 @@ data class Preferences(
     val ai: AiOptions = AiOptions(),
     val warnLarge: Boolean = true,
     val zoomEnabled: Boolean = true,
+    val lightweight: Boolean = false,
+    val budgetMb: Int = 0,
+    val resume: Boolean = false,
+    val background: Boolean = false,
+    val doubleFavorite: Boolean = false,
 ) {
     fun initialRange(clipMs: Long) = TimeRange(
         endMs = when {
@@ -119,6 +139,16 @@ data class Preferences(
         putBoolean("details", ai.details)
         putBoolean("warn", warnLarge)
         putBoolean("zoom", zoomEnabled)
+        putBoolean("light", lightweight)
+        putInt("budget", budgetMb)
+        putBoolean("resume", resume)
+        putBoolean("background", background)
+        putBoolean("doubleFavorite", doubleFavorite)
+        putString("naming", output.naming.name)
+        putString("tree", output.tree)
+        putBoolean("confirm", output.confirm)
+        putBoolean("center", ai.center)
+        putBoolean("scenes", ai.scenes)
     }
 }
 
@@ -140,11 +170,17 @@ fun SharedPreferences.preferences(): Preferences {
         duration = getInt("duration", 1).takeIf { it in rangePresets } ?: 1,
         keepAwake = getBoolean("awake", true),
         output = ExportOptions(choice("format", PhotoFormat.JPEG), getInt("quality", 100).coerceIn(80, 100),
-            choice("resolution", Resolution.ORIGINAL), name("folder"), name("prefix")),
+            choice("resolution", Resolution.ORIGINAL), name("folder"), name("prefix"), choice("naming", Naming.DEFAULT),
+            getString("tree", null), getBoolean("confirm", false)),
         ai = AiOptions(getBoolean("ai", true), choice("sensitivity", Sensitivity.BALANCED),
             getBoolean("similar", true), getBoolean("exposure", true), getBoolean("best", true),
-            getBoolean("details", false)),
+            getBoolean("details", false), getBoolean("center", false), getBoolean("scenes", false)),
         warnLarge = getBoolean("warn", true),
         zoomEnabled = getBoolean("zoom", true),
+        lightweight = getBoolean("light", false),
+        budgetMb = getInt("budget", 0).coerceIn(0, 16384),
+        resume = getBoolean("resume", false),
+        background = getBoolean("background", false),
+        doubleFavorite = getBoolean("doubleFavorite", false),
     )
 }

@@ -2,7 +2,6 @@ package dev.stillcut
 
 import android.graphics.Bitmap
 import androidx.compose.animation.core.animate
-import androidx.compose.animation.core.tween
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.gestures.*
 import androidx.compose.foundation.layout.Box
@@ -27,8 +26,12 @@ import kotlinx.coroutines.launch
 
 @Composable
 internal fun ZoomableFrame(
-    bitmap: Bitmap, page: Int, count: Int, state: MutableState<FrameZoom>, navigate: (Int) -> Unit
+    bitmap: Bitmap, page: Int, count: Int, state: MutableState<FrameZoom>, navigate: (Int) -> Unit,
+    actual: Boolean, inspection: Int, chrome: () -> Unit, favorite: () -> Unit
 ) {
+    val rtl = androidx.compose.ui.platform.LocalLayoutDirection.current == androidx.compose.ui.unit.LayoutDirection.Rtl
+    val toggleChrome by rememberUpdatedState(chrome)
+    val doubleFavorite = LocalPreferences.current.doubleFavorite
     val scope = rememberCoroutineScope()
     val motion = LocalPreferences.current.motion
     val go by rememberUpdatedState(navigate)
@@ -36,6 +39,13 @@ internal fun ZoomableFrame(
     var animation by remember { mutableStateOf<Job?>(null) }
     var zoom by state
     val enlarged by remember(state) { derivedStateOf { zoom.scale > 1f } }
+
+    LaunchedEffect(actual, inspection, size) {
+        if (actual && size.width > 0 && size.height > 0) {
+            val factor = maxOf(bitmap.width.toFloat()/size.width, bitmap.height.toFloat()/size.height)
+            zoom = FrameZoom(factor.coerceAtLeast(1f), 0f, 0f)
+        }
+    }
 
     fun toggle(point: Offset) {
         animation?.cancel()
@@ -46,7 +56,7 @@ internal fun ZoomableFrame(
         )
         if (motion == Motion.OFF) zoom = to
         else animation = scope.launch {
-            animate(0f, 1f, animationSpec = tween(motion.duration(220))) { fraction, _ ->
+            animate(0f, 1f, animationSpec = motion.spec(Timing.RESIZE)) { fraction, _ ->
                 zoom = FrameZoom(
                     from.scale + (to.scale - from.scale) * fraction,
                     from.x + (to.x - from.x) * fraction,
@@ -62,7 +72,10 @@ internal fun ZoomableFrame(
         .onSizeChanged {
             animation?.cancel()
             size = it
-            zoom = FrameZoom()
+            // Toolbars resize the viewport. Keep the user's inspection point and clamp pan.
+            if (!actual && enlarged && it.width > 0 && it.height > 0) {
+                zoom = zoom.transform(it.width, it.height, bitmap.width, bitmap.height, 1f, 0f, 0f)
+            }
         }
         .semantics {
             customActions = buildList {
@@ -75,11 +88,11 @@ internal fun ZoomableFrame(
             }
         }
         .pointerInput(state, bitmap) {
-            detectTapGestures(onDoubleTap = { toggle(it) }, onTap = { tap ->
-                if (!enlarged) {
-                    if (tap.x < size.width * .25f) go(page - 1)
-                    else if (tap.x > size.width * .75f) go(page + 1)
-                }
+            detectTapGestures(onDoubleTap = { if (doubleFavorite && !enlarged) favorite() else toggle(it) }, onTap = { tap ->
+                val x = if (rtl) size.width - tap.x else tap.x
+                if (!enlarged && x < size.width * .25f) go(page - 1)
+                else if (!enlarged && x > size.width * .75f) go(page + 1)
+                else toggleChrome()
             })
         }
         .pointerInput(state, bitmap) {
@@ -117,6 +130,6 @@ internal fun ZoomableFrame(
             scaleY = current.scale
             translationX = current.x
             translationY = current.y
-        }, contentScale = ContentScale.Fit, filterQuality = FilterQuality.High)
+        }, contentScale = if (actual) ContentScale.Inside else ContentScale.Fit, filterQuality = FilterQuality.High)
     }
 }

@@ -16,21 +16,41 @@ import java.util.concurrent.ConcurrentHashMap
  * Closing the handle (including on process death) releases all the interval's data.
  * One writer during extraction, then independent positional reads from the grid and viewer.
  */
-class PreviewStore(directory: File) : Closeable {
+class PreviewStore(directory: File, val lightweight: Boolean = false, val budgetMb: Int = 0) : Closeable {
     private data class Entry(val start: Long, val thumb: Long, val end: Long)
     private val entries = ConcurrentHashMap<Long, Entry>()
     private val file = openAnonymous(directory)
     private val channel = file.channel
-    private val output = Channels.newOutputStream(channel)
+    private val stream = Channels.newOutputStream(channel)
+    private val output = object : OutputStream() {
+        private fun checkLimit(count: Int) {
+            if (budgetMb > 0 && channel.position() + count > budgetMb * MIB) throw ExtractionFailure.Budget()
+        }
+        override fun write(value: Int) {
+            checkLimit(1)
+            stream.write(value)
+        }
+        override fun write(bytes: ByteArray, offset: Int, length: Int) {
+            checkLimit(length)
+            stream.write(bytes, offset, length)
+        }
+    }
+    @Volatile var bytes = 0L
+        private set
+    private val cache = lazy { ThumbnailCache() }
+    internal val thumbnails get() = cache.value
+    val count get() = entries.size
     val isOpen get() = channel.isOpen
 
     fun write(us: Long, full: (OutputStream) -> Unit, thumbnail: (OutputStream) -> Unit) {
+        if (entries.containsKey(us)) throw IOException("Duplicate presentation timestamp")
         val start = channel.position()
         full(output)
         val thumb = channel.position()
         thumbnail(output)
         val end = channel.position()
         if (start >= thumb || thumb >= end) throw IOException("Incomplete preview")
+        bytes = end
         entries[us] = Entry(start, thumb, end)
     }
 
@@ -58,7 +78,7 @@ class PreviewStore(directory: File) : Closeable {
     }
 
     override fun close() {
-        try { file.close() } finally { entries.clear() }
+        try { file.close() } finally { entries.clear(); if (cache.isInitialized()) thumbnails.clear() }
     }
 
     private fun openAnonymous(directory: File): RandomAccessFile {

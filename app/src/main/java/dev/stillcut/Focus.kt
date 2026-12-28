@@ -68,11 +68,12 @@ class FocusModel(weights: ByteArray) {
 }
 
 /** Reuse buffers for the lifetime of an extraction. Never resize the video or exported image. */
-internal class FocusSampler(private val model: FocusModel) {
+internal class FocusSampler(private val model: FocusModel, private val center: Boolean = false) {
     private val patch = IntArray(40 * 40)
     private val row = ByteArray(80)
     private val next = ByteArray(80)
     private val scores = FloatArray(25)
+    private val centerScores = FloatArray(9)
 
     fun score(y: ByteBuffer, base: Int, stride: Int, width: Int, height: Int): Float {
         val native = sample(y, base, stride, width, height, 1)
@@ -108,7 +109,13 @@ internal class FocusSampler(private val model: FocusModel) {
             }
             scores[i] = model.predict(patch)
         }
+        val subject = if (center) {
+            scores.copyInto(centerScores, startIndex = 16)
+            centerScores.sort()
+            (centerScores[6] + centerScores[7] + centerScores[8]) / 3
+        } else 0f
         scores.sort()
+        if (center) return .65f * subject + .35f * (scores[24] + scores[23] + scores[22] + scores[21]) / 4
         return (scores[24] + scores[23] + scores[22] + scores[21]) / 4
     }
 }
@@ -143,6 +150,8 @@ data class Frame(
     val pick: Boolean = false,
     val best: Boolean = false,
     val rules: AiOptions = AiOptions(),
+    val luminance: Float = .5f,
+    val directionalBlur: Boolean = false,
 ) {
     val clear get() = rules.enabled && focus >= rules.sensitivity.threshold && (!rules.exposure || exposure >= .35f)
     val quality get() = if (rules.exposure) focus * (.78f + .22f * exposure) else focus
@@ -150,26 +159,44 @@ data class Frame(
 
 /** Rank one representative per interval, suppressing visually similar neighboring picks. */
 fun markFrames(frames: List<Frame>, range: Selection): List<Frame> {
-    val winners = frames.groupBy { range.bucket(it.timeUs) }.values.map { group ->
-        group.maxWith(compareBy<Frame>({ it.clear }, { it.quality }))
+    if (frames.isEmpty()) return frames
+    val all = range.mode == Mode.ALL
+    val scenes = all && frames.first().rules.scenes
+    val groups = LinkedHashMap<Long, MutableList<Frame>>()
+    var scene = 0L
+    var previous: Frame? = null
+    for (frame in frames) {
+        val last = previous
+        if (scenes && last != null && (java.lang.Long.bitCount(last.signature xor frame.signature) > 25 ||
+                    abs(last.luminance - frame.luminance) > .32f)) scene++
+        val key = if (scenes) scene else range.bucket(frame.timeUs)
+        val group = groups.getOrPut(key) { ArrayList() }
+        if (!all || frame.clear) group.add(frame)
+        previous = frame
     }
+    val order = compareByDescending<Frame> { it.clear }.thenByDescending { it.quality }
+    val winners = if (all) emptyList() else groups.values.mapNotNull { it.minWithOrNull(order) }
     val chosen = HashSet<Long>()
     var best: Long? = null
     val windows = HashMap<Long, MutableList<Frame>>()
-    for (f in winners.filter { it.clear }.sortedByDescending { it.quality }) {
+    fun duplicate(f: Frame): Boolean {
+        if (!f.rules.skipSimilar) return false
         val window = f.timeUs / 5_000_000
-        val duplicate = f.rules.skipSimilar && (window - 1..window + 1).any { slot ->
+        return (window - 1..window + 1).any { slot ->
             windows[slot]?.any { other ->
                 abs(other.timeUs - f.timeUs) < 5_000_000 &&
+                    abs(other.luminance - f.luminance) < .25f &&
                     java.lang.Long.bitCount(other.signature xor f.signature) < 10
             } == true
         }
-        if (duplicate) continue
+    }
+    for (group in groups.values.filter { it.isNotEmpty() }.sortedByDescending { it.maxOf { f -> f.quality } }) {
+        val f = group.asSequence().filter { it.clear && !duplicate(it) }.maxByOrNull { it.quality } ?: continue
         if (best == null) best = f.timeUs
         chosen.add(f.timeUs)
-        windows.getOrPut(window) { ArrayList() }.add(f)
+        windows.getOrPut(f.timeUs / 5_000_000) { ArrayList() }.add(f)
     }
-    return (if (range.mode == Mode.ALL) frames else winners).map {
+    return (if (all) frames else winners).map {
         it.copy(pick = it.timeUs in chosen, best = it.rules.highlightBest && it.timeUs == best)
     }
 }

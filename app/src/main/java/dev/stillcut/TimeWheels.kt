@@ -1,5 +1,9 @@
 package dev.stillcut
 
+import androidx.compose.animation.animateColorAsState
+import androidx.compose.foundation.gestures.animateScrollBy
+import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.snapping.rememberSnapFlingBehavior
@@ -14,8 +18,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.input.nestedscroll.*
-import androidx.compose.ui.semantics.contentDescription
-import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.semantics.*
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.Velocity
 import androidx.compose.ui.unit.dp
@@ -23,8 +26,8 @@ import androidx.compose.ui.unit.sp
 import kotlin.math.abs
 import kotlinx.coroutines.launch
 
-private val wheelRowHeight = 38.dp
-private const val neighborsPerSide = 2
+private val wheelRowHeight = 48.dp
+private const val neighborsPerSide = 1
 
 @Composable
 fun TimeWheels(start: Boolean, range: TimeRange, duration: Long, modifier: Modifier,
@@ -37,9 +40,9 @@ fun TimeWheels(start: Boolean, range: TimeRange, duration: Long, modifier: Modif
     Column(modifier.clip(RoundedCornerShape(20.dp)).background(colors.surfaceContainer)
         .padding(horizontal = 6.dp).padding(bottom = 5.dp), horizontalAlignment = Alignment.CenterHorizontally) {
         Row(Modifier.fillMaxWidth().clickable(onClickLabel = "Enter exact time", onClick = edit)
-            .heightIn(min = 38.dp), horizontalArrangement = Arrangement.Center,
+            .heightIn(min = 48.dp), horizontalArrangement = Arrangement.Center,
             verticalAlignment = Alignment.CenterVertically) {
-            Text(title, color = colors.onSurface, fontSize = 14.sp, fontWeight = FontWeight.Bold)
+            Text("$title ✎", color = colors.onSurface, fontSize = 14.sp, fontWeight = FontWeight.Bold)
             Spacer(Modifier.width(6.dp))
             Text(clock(ms, ms % 1000 != 0L), fontSize = if (hours) 11.sp else 12.sp,
                 color = colors.primary, fontWeight = FontWeight.Bold)
@@ -76,7 +79,8 @@ private fun WheelColumn(unit: TimeUnitPart, target: Int, duration: Long, label: 
                         modifier: Modifier, motion: (String, Boolean) -> Unit, choose: (Int) -> Unit) {
     val state = rememberLazyListState(unit.row(target))
     val tick = rememberTick()
-    val animate = LocalPreferences.current.motion == Motion.FULL
+    val preference = LocalPreferences.current.motion
+    val rowPx = with(LocalDensity.current) { wheelRowHeight.roundToPx() }
     val scope = rememberCoroutineScope()
     val callback by rememberUpdatedState(choose)
     val value by rememberUpdatedState(target)
@@ -86,9 +90,14 @@ private fun WheelColumn(unit: TimeUnitPart, target: Int, duration: Long, label: 
         state.firstVisibleItemIndex + if (state.firstVisibleItemScrollOffset * 2 >= row) 1 else 0
     } }
     LaunchedEffect(state, tick) {
+        var lastTick = 0L
         var previous = centered
         snapshotFlow { centered }.collect { row ->
-            if (state.isScrollInProgress && row != previous) tick()
+            val now = android.os.SystemClock.elapsedRealtime()
+            if (state.isScrollInProgress && row != previous && now - lastTick >= 60) {
+                tick()
+                lastTick = now
+            }
             previous = row
         }
     }
@@ -112,17 +121,30 @@ private fun WheelColumn(unit: TimeUnitPart, target: Int, duration: Long, label: 
         }
     }
     LazyColumn(modifier.height(wheelRowHeight * (2 * neighborsPerSide + 1)).nestedScroll(WheelBoundary)
-        .semantics { contentDescription = label }, state = state,
+        .semantics {
+            contentDescription = label
+            stateDescription = target.toString()
+            customActions = listOf(-1, 1).map { step ->
+                CustomAccessibilityAction(if (step > 0) "Increment" else "Decrement") {
+                    val next = (centered + step).coerceIn(0, count-1)
+                    callback(unit.value(next))
+                    true
+                }
+            }
+        }, state = state,
         flingBehavior = rememberSnapFlingBehavior(state),
         contentPadding = PaddingValues(vertical = wheelRowHeight * neighborsPerSide)) {
         items(count) { index ->
-            val distance = abs(index - centered)
-            val selected = distance == 0
+            val selected = index == centered
+            val tint by animateColorAsState(if (selected) colors.onPrimaryContainer else colors.onSurfaceVariant,
+                preference.spec(Timing.FADE), label = "Wheel digit")
             val digits = unit.value(index)
             Box(Modifier.fillMaxWidth().height(wheelRowHeight).clickable {
                 scope.launch {
-                    if (animate) state.animateScrollToItem(index)
-                    else {
+                    if (preference == Motion.FULL) {
+                        val delta = (index - state.firstVisibleItemIndex) * rowPx - state.firstVisibleItemScrollOffset
+                        state.animateScrollBy(delta.toFloat(), preference.spec(Timing.RESIZE))
+                    } else {
                         state.scrollToItem(index)
                         if (digits != value) {
                             tick()
@@ -132,13 +154,15 @@ private fun WheelColumn(unit: TimeUnitPart, target: Int, duration: Long, label: 
                 }
             }, contentAlignment = Alignment.Center) {
                 Text(digits.toString().padStart(2, '0'),
-                    color = when (distance) {
-                        0 -> colors.onPrimaryContainer
-                        1 -> colors.onSurfaceVariant.copy(alpha = .80f)
-                        else -> colors.onSurfaceVariant.copy(alpha = .46f)
+                    modifier = Modifier.graphicsLayer {
+                        // Keep row metrics fixed. Read the fractional offset only while drawing.
+                        val distance = abs(index - state.firstVisibleItemIndex -
+                            state.firstVisibleItemScrollOffset.toFloat() / rowPx).coerceAtMost(1f)
+                        scaleX = if (preference == Motion.FULL) 1f - .22f * distance else 1f
+                        scaleY = scaleX
+                        alpha = 1f - .22f * distance
                     },
-                    fontSize = if (selected) 21.sp else 16.sp,
-                    fontWeight = if (selected) FontWeight.ExtraBold else FontWeight.Medium)
+                    color = tint, fontSize = 21.sp, fontWeight = FontWeight.Bold)
             }
         }
     }

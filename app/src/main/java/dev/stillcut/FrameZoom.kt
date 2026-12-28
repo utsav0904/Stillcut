@@ -11,7 +11,7 @@ internal data class FrameZoom(val scale: Float = 1f, val x: Float = 0f, val y: F
         viewportWidth: Int, viewportHeight: Int, imageWidth: Int, imageHeight: Int,
         factor: Float, anchorX: Float, anchorY: Float, panX: Float = 0f, panY: Float = 0f,
     ): FrameZoom {
-        val next = (scale * factor).coerceIn(1f, 8f)
+        val next = (scale * factor).coerceIn(1f, maxOf(8f, scale))
         if (next == 1f || viewportWidth <= 0 || viewportHeight <= 0) return FrameZoom()
         val fit = minOf(viewportWidth.toFloat() / imageWidth, viewportHeight.toFloat() / imageHeight)
         val limitX = ((imageWidth * fit * next - viewportWidth) / 2).coerceAtLeast(0f)
