@@ -37,11 +37,13 @@ Open the project root in Android Studio, or set ANDROID_HOME to an SDK with plat
 
 The installable APK is at `app/build/outputs/apk/local/app-local.apk`. This variant has code and resource shrinking enabled and uses the local Android debug signing key. Configure a separate signing key for store distribution. The release build type is unsigned.
 
+For a separate **Debug Stillcut** installation (`dev.stillcut.debug`), run `./build_debug.sh`. Supply a device serial when multiple devices are connected.
+
 For an interactive local release, run `./scripts/release.sh`. Each step accepts **Enter** to proceed or **n** to skip. The script reads the current version from Gradle, copies the APK to `~/Downloads/Stillcut` by default, and prints GitHub commands for manual use. Set `STILLCUT_RELEASE_DIR` to use a different output directory.
 
 ### Versioning
 
-The current version is `0.0.7` with Android version code `9`. For the next improvement set `versionName` to `0.0.8` and `versionCode` to `10` in `app/build.gradle.kts`. Continue incrementing the patch number and the internal code for each subsequent update. Rebuilding the same version for testing does not change either number. Use the same signing key for compatible updates.
+The current version is `0.0.8` with Android version code `10`. For the next improvement set `versionName` to `0.0.9` and `versionCode` to `11` in `app/build.gradle.kts`. Continue incrementing the patch number and the internal code for each subsequent update. Rebuilding the same version for testing does not change either number. Use the same signing key for compatible updates.
 
 The decoder tests cover rotation, exact time ranges and all 90 source-sized JPEGs from two one-second 4K videos at 30 and 60 fps. The tests also check full-size opening without access to the source or a thumbnail. They use short generated test patterns in `app/src/androidTest/assets`. Recreate them with FFmpeg using `app/src/androidTest/make-fixtures.sh`. They never ship in the APK.
 

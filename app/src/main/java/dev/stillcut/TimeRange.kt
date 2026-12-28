@@ -58,3 +58,20 @@ enum class TimeUnitPart(val millis: Long, val label: String, val shortLabel: Str
     fun row(value: Int) = if (loops) 60 * 5000 + value else value
     fun value(row: Int) = if (loops) row % 60 else row
 }
+
+/** Plain seconds or a clock value. Reject overflow and ambiguous clock components. */
+internal fun parseTime(input: String): Long? {
+    val parts = input.trim().replace(',', '.').split(':')
+    if (parts.size !in 1..3) return null
+    val tail = parts.last()
+    if (tail.isEmpty() || tail.count { it == '.' } > 1 || tail.any { it !in '0'..'9' && it != '.' }) return null
+    val seconds = tail.toDoubleOrNull()?.takeIf { it.isFinite() } ?: return null
+    if (parts.size > 1 && seconds >= 60) return null
+    val prefix = parts.dropLast(1).map { part ->
+        if (part.isEmpty() || part.any { !it.isDigit() }) return null
+        part.toIntOrNull() ?: return null
+    }
+    if (prefix.size == 2 && prefix.last() >= 60) return null
+    val ms = (prefix.fold(0L) { total, n -> total * 60 + n } * 60 + seconds) * 1000
+    return if (ms < Long.MAX_VALUE.toDouble()) kotlin.math.round(ms).toLong() else null
+}

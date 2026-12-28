@@ -22,7 +22,8 @@ class SettingsTest {
             assertTrue(file.preferences().zoomEnabled)
             val prefs = Preferences(ThemeChoice.AMOLED, false, Accent.ORANGE, false, Motion.REDUCED,
                 Mode.SECOND, 4, 10, false, ExportOptions(PhotoFormat.PNG, 95, Resolution.HD, "Test", "Frame"),
-                AiOptions(false, Sensitivity.STRICT, false, false, false, true), false, zoomEnabled = false)
+                AiOptions(false, Sensitivity.STRICT, false, false, false, true), false, zoomEnabled = false, lightweight = true, budgetMb = 256,
+                resume = true, background = true, doubleFavorite = true)
             prefs.write(file)
             assertEquals(prefs, file.preferences())
             file.edit().putString("theme", "removed").putString("folder", "../file").putInt("interval", 0).apply()

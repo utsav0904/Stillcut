@@ -1,6 +1,21 @@
 #include <jni.h>
 #include <android/bitmap.h>
 #include <stdint.h>
+#if defined(__aarch64__)
+#include <arm_neon.h>
+
+// Signed 32-bit intermediates match the scalar full- and limited-range matrices.
+static inline uint8x8_t channel8(int16x8_t y, int16x8_t u, int16x8_t v,
+                                  int factor, int cu, int cv) {
+    int32x4_t lo = vmull_n_s16(vget_low_s16(y), factor);
+    int32x4_t hi = vmull_high_n_s16(y, factor);
+    lo = vmlal_n_s16(lo, vget_low_s16(u), cu);
+    hi = vmlal_high_n_s16(hi, u, cu);
+    lo = vmlal_n_s16(lo, vget_low_s16(v), cv);
+    hi = vmlal_high_n_s16(hi, v, cv);
+    return vqmovun_s16(vcombine_s16(vrshrn_n_s32(lo, 8), vrshrn_n_s32(hi, 8)));
+}
+#endif
 
 // Convert the decoder's planes directly into the reusable, correctly oriented RGBA bitmap.
 // All offsets include the crop origin. Never assume U and V share the same row layout.
@@ -56,7 +71,27 @@ JNIEXPORT jboolean JNICALL Java_dev_stillcut_Pixels_convert(
         const uint8_t *blue = U.data + i/2*U.stride;
         const uint8_t *red = V.data + i/2*V.stride;
         uint32_t *dest = pixels + base + i*dy;
-        for (int j = 0; j < w; ++j) {
+        int j = 0;
+#if defined(__aarch64__)
+        if (dx == 1 && Y.step == 1 && U.step <= 2 && V.step <= 2) {
+            for (; j + 8 <= w; j += 8) {
+                int16_t ub[8], vr[8];
+                for (int k = 0; k < 4; ++k) {
+                    ub[2*k] = ub[2*k+1] = blue[(j/2+k)*U.step] - 128;
+                    vr[2*k] = vr[2*k+1] = red[(j/2+k)*V.step] - 128;
+                }
+                int16x8_t y8 = vsubq_s16(vreinterpretq_s16_u16(vmovl_u8(vld1_u8(luma+j))), vdupq_n_s16(offset));
+                int16x8_t u8 = vld1q_s16(ub), v8 = vld1q_s16(vr);
+                uint8x8x4_t rgba;
+                rgba.val[0] = channel8(y8, u8, v8, factor, 0, args[12]);
+                rgba.val[1] = channel8(y8, u8, v8, factor, -args[13], -args[14]);
+                rgba.val[2] = channel8(y8, u8, v8, factor, args[15], 0);
+                rgba.val[3] = vdup_n_u8(255);
+                vst4_u8((uint8_t *)(dest+j), rgba);
+            }
+        }
+#endif
+        for (; j < w; ++j) {
             int l = factor * (luma[j*Y.step] - offset) + 128;
             int b = blue[j/2*U.step]-128, a = red[j/2*V.step]-128;
             uint32_t r = clamp8((l+args[12]*a)>>8);

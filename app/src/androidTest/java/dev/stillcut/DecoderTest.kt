@@ -68,8 +68,14 @@ class DecoderTest {
                 awaitScreen(Screen.GRID)
                 val second = checkNotNull(studio.previews)
                 studio.nextFrames()
-                assertFalse(second.isOpen)
+                studio.back()
+                assertEquals(Screen.GRID, studio.screen)
+                assertSame(second, studio.previews)
+                assertTrue(second.isOpen)
+                studio.nextFrames()
+                assertTrue(second.isOpen)
                 awaitScreen(Screen.GRID)
+                assertFalse(second.isOpen)
                 val last = checkNotNull(studio.previews)
                 owner.viewModelStore.clear()
                 assertFalse(last.isOpen)
@@ -155,4 +161,99 @@ class DecoderTest {
 
     @Test fun uhd30() = checkUhd(30)
     @Test fun uhd60() = checkUhd(60)
+
+    @Test fun lightweightStorageRetainsOriginalExportAndCompletesProgress() = runBlocking {
+        val clip = fixture("uhd30.mp4")
+        session.close()
+        session = PreviewStore(scratch, lightweight = true)
+        var progress = 0f
+        val results = app.extract(clip, Selection(0, 100), session) { fraction, _ ->
+            assertTrue(fraction >= progress)
+            progress = fraction
+        }
+        assertEquals(1f, progress, 0f)
+        assertEquals(results.size, session.count)
+        val us = results.first().timeUs
+        val preview = session.readFrame(us)
+        assertEquals(1280, preview.width)
+        preview.recycle()
+        val output = java.io.ByteArrayOutputStream()
+        app.writeExport(clip, session, us, ExportOptions(), output)
+        val bounds = android.graphics.BitmapFactory.Options().apply { inJustDecodeBounds = true }
+        android.graphics.BitmapFactory.decodeByteArray(output.toByteArray(), 0, output.size(), bounds)
+        assertEquals(3840, bounds.outWidth)
+        assertEquals(2160, bounds.outHeight)
+    }
+
+    @Test fun hdrTransferDetectionDistinguishesSdrHlgAndPq() {
+        val format = android.media.MediaFormat()
+        assertFalse(format.hdrTransfer())
+        for (transfer in listOf(android.media.MediaFormat.COLOR_TRANSFER_HLG,
+            android.media.MediaFormat.COLOR_TRANSFER_ST2084)) {
+            format.setInteger(android.media.MediaFormat.KEY_COLOR_TRANSFER, transfer)
+            assertTrue(format.hdrTransfer())
+        }
+        format.setInteger(android.media.MediaFormat.KEY_COLOR_TRANSFER, android.media.MediaFormat.COLOR_TRANSFER_SDR_VIDEO)
+        assertFalse(format.hdrTransfer())
+    }
+
+    @Test fun missingSourceFallsBackOnlyWhenCachedPhotoExists() = runBlocking {
+        val video = fixture("focus.mp4")
+        val frame = app.extract(video, Selection(0, 120), session) { _, _ -> }.first()
+        File(video.uri.path!!).delete()
+        val output = java.io.ByteArrayOutputStream()
+        try {
+            app.writeExport(video, session, frame.timeUs, ExportOptions(format = PhotoFormat.PNG), output)
+            fail("Expected a missing source")
+        } catch (_: ExtractionFailure.Source) {
+            assertEquals(0, output.size())
+        }
+        app.writeExport(video, session, frame.timeUs, ExportOptions(), output)
+        assertTrue(output.size() > 0)
+    }
+
+    @Test fun corruptSourceDoesNotCreateAPreview() {
+        val bad = File(scratch, "bad.mp4").apply { writeBytes(ByteArray(256)) }
+        assertThrows(Exception::class.java) { app.readClip(Uri.fromFile(bad)) }
+        assertEquals(0, session.count)
+    }
+
+    @Test fun repeatedVideoOpenAfterCancellationKeepsLatestClip() = runBlocking {
+        val first = fixture("focus.mp4")
+        val second = fixture("rotated.mp4")
+        withContext(Dispatchers.Main) {
+            val studio = Studio(app.applicationContext as Application)
+            try {
+                studio.open(first.uri)
+                studio.back()
+                studio.open(second.uri)
+                withTimeout(15000) { while (studio.loading) delay(10) }
+                assertEquals(second.uri, studio.clip?.uri)
+                assertEquals(Screen.PLAYER, studio.screen)
+            } finally { studio.back() }
+        }
+    }
+
+    // Device-specific diagnostic measurements. No fixed timing thresholds across devices.
+    @Test fun measureUhdExtractionAndBrowsing() = runBlocking {
+        val clip = fixture("uhd30.mp4")
+        for (light in listOf(false, true)) {
+            session.close()
+            session = PreviewStore(scratch, light)
+            val before = android.os.Debug.getNativeHeapAllocatedSize()
+            var peak = before
+            val start = System.nanoTime()
+            val photos = app.extract(clip, Selection(0, 1000), session) { _, _ ->
+                peak = maxOf(peak, android.os.Debug.getNativeHeapAllocatedSize())
+            }
+            val grid = System.nanoTime()
+            for (frame in photos) session.thumbnails.load(session, frame.timeUs)
+            val viewer = System.nanoTime()
+            photos.take(5).forEach { session.readFrame(it.timeUs).recycle() }
+            val end = System.nanoTime()
+            android.util.Log.i("StillcutBench", "light=$light extractMs=${(grid-start)/1000000} " +
+                "gridMs=${(viewer-grid)/1000000} viewerMs=${(end-viewer)/1000000} " +
+                "previewBytes=${session.bytes} nativeGrowth=${peak-before}")
+        }
+    }
 }
